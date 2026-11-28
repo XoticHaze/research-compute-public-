@@ -6,6 +6,31 @@ const TARGET='https://cc-shared-nvidia-inference.invalid/internal/diagnostics/nv
 const HEADERS={'Content-Type':'application/json','Cache-Control':'no-store'};
 const FIXTURE='a459d065e6188ea8b01ab1a5b2c721789587982d';
 function reply(status,body){return new Response(JSON.stringify(body),{status,headers:HEADERS});}
+
+async function readBoundedSelector(request) {
+  if (request.headers.get('content-type')!=='application/json') return null;
+  // Service Bindings need not synthesize Content-Length. Bound the actual
+  // stream, and verify the declared length when a caller supplies one.
+  const declared=request.headers.get('content-length');
+  if (declared!==null && (!/^[1-9][0-9]*$/.test(declared) || Number(declared)>192)) return null;
+  if (!request.body) return null;
+  const reader=request.body.getReader(), chunks=[]; let size=0;
+  try {
+    for (;;) {
+      const {done,value}=await reader.read();
+      if(done) break;
+      size+=value.byteLength;
+      if(size>192) { await reader.cancel(); return null; }
+      chunks.push(value);
+    }
+    if(!size || (declared!==null && Number(declared)!==size)) return null;
+    const bytes=new Uint8Array(size); let offset=0;
+    for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+    return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  } catch { return null; }
+  finally { reader.releaseLock(); }
+}
+
 const exactKeys=(x,s)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).sort().join(',')===s.split(',').sort().join(',');
 export function createJ11Caller(){
   let used=false;
@@ -14,11 +39,9 @@ export function createJ11Caller(){
     if(request.method!=='POST'||u.pathname!==PATH||u.search ||
        !['localhost','127.0.0.1','[::1]'].includes(u.hostname))
       return reply(404,{classification:'local_route_unavailable'});
-    const n=Number(request.headers.get('content-length'));
-    if(used || !Number.isInteger(n) || n<1 || n>192 || request.headers.get('content-type')!=='application/json')
-      return reply(used?409:400,{classification:used?'j11_replay_denied':'j11_selector_rejected'});
-    let selector;
-    try{selector=await request.json();}catch{return reply(400,{classification:'j11_selector_rejected'});}
+    if(used) return reply(409,{classification:'j11_replay_denied'});
+    const selector=await readBoundedSelector(request);
+    if(!selector) return reply(400,{classification:'j11_selector_rejected'});
     if(!exactKeys(selector,'fixture_blob,task_id,observed_routes')||selector.fixture_blob!==FIXTURE||
        !/^[A-G]$/.test(selector.task_id)||!Array.isArray(selector.observed_routes)||selector.observed_routes.length>3||
        new Set(selector.observed_routes).size!==selector.observed_routes.length||

@@ -9,3 +9,20 @@ test('one bound fictional call and replay denied',async()=>{const caller=createJ
 test('rejects public origin, caller prompt and URL tricks',async()=>{for(const uri of ['https://evil.example/j11-once','http://127.0.0.1:8787/j11-once?x=1'])assert.equal((await createJ11Caller().fetch(request(sel,uri),env)).status,404);assert.equal((await createJ11Caller().fetch(request({...sel,prompt:'secret'}),env)).status,400);});
 test('missing binding or malformed provider receipt never claims success',async()=>{assert.equal((await createJ11Caller().fetch(request(),{})).status,503);const x=createJ11Caller();const bad={NVIDIA_SERVICE:{fetch:async()=>Response.json({...result(),production_admitted:true})}};assert.equal((await x.fetch(request(),bad)).status,502);assert.equal((await x.fetch(request(),bad)).status,409);});
 test('no blind repeat on provider transport exception',async()=>{let calls=0;const caller=createJ11Caller(),bad={NVIDIA_SERVICE:{fetch:async()=>{calls++;throw Error('transport')}}};assert.equal((await caller.fetch(request(),bad)).status,503);assert.equal((await caller.fetch(request(),bad)).status,409);assert.equal(calls,1);});
+
+test('headerless local POST and downstream Service Binding body are accepted',async()=>{
+  let calls=0;
+  const body=JSON.stringify(sel);
+  const noLength=new Request('http://127.0.0.1:8787/j11-once',{method:'POST',headers:{'content-type':'application/json'},body});
+  const bound={NVIDIA_SERVICE:{fetch:async req=>{calls++;assert.equal(req.headers.get('content-length'),null);assert.equal((await req.json()).task_id,'A');return Response.json(result());}}};
+  assert.equal((await createJ11Caller().fetch(noLength,bound)).status,200);
+  assert.equal(calls,1);
+});
+test('misdeclared and oversized local selector are rejected without Service Binding calls',async()=>{
+  let calls=0;const bound={NVIDIA_SERVICE:{fetch:async()=>{calls++;return Response.json(result())}}};
+  const mismatch=request();mismatch.headers.set('content-length','3');
+  assert.equal((await createJ11Caller().fetch(mismatch,bound)).status,400);
+  const huge=new Request('http://127.0.0.1:8787/j11-once',{method:'POST',headers:{'content-type':'application/json'},body:' '.repeat(1024)});
+  assert.equal((await createJ11Caller().fetch(huge,bound)).status,400);
+  assert.equal(calls,0);
+});

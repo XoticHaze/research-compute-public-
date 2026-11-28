@@ -16,7 +16,32 @@ const FIELDS = new Set([
 function json(code, body) {
   return new Response(JSON.stringify(body),{status:code,headers:RESPONSE_HEADERS});
 }
-function safeResult(input, selector) {
+
+async function readBoundedSelector(request) {
+  if (request.headers.get('content-type')!=='application/json') return null;
+  // Service Bindings need not synthesize Content-Length. Bound the actual
+  // stream, and verify the declared length when a caller supplies one.
+  const declared=request.headers.get('content-length');
+  if (declared!==null && (!/^[1-9][0-9]*$/.test(declared) || Number(declared)>192)) return null;
+  if (!request.body) return null;
+  const reader=request.body.getReader(), chunks=[]; let size=0;
+  try {
+    for (;;) {
+      const {done,value}=await reader.read();
+      if(done) break;
+      size+=value.byteLength;
+      if(size>192) { await reader.cancel(); return null; }
+      chunks.push(value);
+    }
+    if(!size || (declared!==null && Number(declared)!==size)) return null;
+    const bytes=new Uint8Array(size); let offset=0;
+    for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+    return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  } catch { return null; }
+  finally { reader.releaseLock(); }
+}
+
+function safeResult(input, selector, admitted) {
   if (!input || typeof input!=='object' || Array.isArray(input) ||
       Object.keys(input).length!==FIELDS.size ||
       Object.keys(input).some(k=>!FIELDS.has(k)) ||
@@ -42,11 +67,14 @@ function safeResult(input, selector) {
     if (ks==='kind' && action.kind==='yield')return input;
     if (ks==='kind,route' && action.kind==='read' &&
         typeof action.route==='string' && action.route.length<=32 &&
-        !selector.observed_routes.includes(action.route))return input;
+        !selector.observed_routes.includes(action.route) &&
+        admitted.task.routes.some(r=>r.id===action.route))return input;
     if (ks==='evidence,kind,state' && action.kind==='submit' &&
         ['active','stale_degraded','guest_independent_rescue_active','unhealthy','unknown'].includes(action.state) &&
-        Array.isArray(action.evidence) && action.evidence.length<=3 &&
-        action.evidence.every(x=>typeof x==='string' && x.length<=32))return input;
+        Array.isArray(action.evidence) && action.evidence.length>=1 && action.evidence.length<=3 &&
+        new Set(action.evidence).size===action.evidence.length &&
+        action.evidence.every(x=>typeof x==='string' &&
+          admitted.observations.some(o=>o.record.id===x)))return input;
     return null;
   }
   return action===null ? input : null;
@@ -55,11 +83,8 @@ export async function handleJ11PrivateRoute(request, env, {admitSelector,runFixe
   const url=new URL(request.url);
   if (url.pathname!==PATH || url.search || request.method!=='POST') return json(404,{error:'route_unavailable'});
   if (env?.CC_NVIDIA_DIAGNOSTIC_ENABLED!=='1') return json(503,{error:'diagnostic_not_admitted'});
-  const length=Number(request.headers.get('content-length'));
-  if (!Number.isInteger(length) || length<1 || length>192 || request.headers.get('content-type')!=='application/json')
-    return json(400,{error:'j11_selector_rejected'});
-  let selector;
-  try {selector=await request.json();} catch{return json(400,{error:'j11_selector_rejected'});}
+  const selector=await readBoundedSelector(request);
+  if (!selector) return json(400,{error:'j11_selector_rejected'});
   const admitted=admitSelector(selector);
   if (!admitted)return json(400,{error:'j11_selector_rejected'});
   if(typeof env.NVIDIA_API_KEY?.get!=='function')return json(503,{error:'binding_unavailable'});
@@ -80,7 +105,7 @@ export async function handleJ11PrivateRoute(request, env, {admitSelector,runFixe
   let result;
   try { result=await runFixedJ11Turn({selector,providerFetch}); }
   catch{return json(503,{error:'j11_adapter_unavailable'});}
-  const safe=safeResult(result,selector);
+  const safe=safeResult(result,selector,admitted);
   if(!safe)return json(502,{error:'j11_untrusted_result'});
   const code=safe.status==='candidate_unexecuted'?200:safe.status==='rate_limited'?429:
     safe.status==='format_or_boundary_rejected'?422:503;
