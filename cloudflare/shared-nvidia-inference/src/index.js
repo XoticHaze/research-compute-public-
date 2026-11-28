@@ -12,6 +12,8 @@ import {runFixedDraftPilot} from "./draft_pilot_runner.js";
 import {runFixedCodeRepair} from "./fixed_code_repair_runner.js";
 import {runCodeRoleCase} from "./code_role_suite_runner.js";
 import {runDiscoveryCase} from "./role_discovery_runner.js";
+import {admitSelector as admitJ11Selector,runFixedJ11Turn} from "./j11_fixed_turn.js";
+import {handleJ11PrivateRoute} from "./j11_private_route.js";
 const ORIGIN = "https://integrate.api.nvidia.com";
 const MODEL = "openai/gpt-oss-20b";
 const RUN_PATH = "/internal/diagnostics/nvidia";
@@ -167,6 +169,12 @@ export async function probeNvidia(env, doFetch = fetch) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    // Fixed J11 fictional task turn; existing private Service Binding only.
+    // Source package is inert until separately reviewed original-account release
+    // and an independently admitted cumulative provider budget.
+    if(url.pathname==="/internal/diagnostics/nvidia-j11")
+      return handleJ11PrivateRoute(request,env,{admitSelector:admitJ11Selector,
+        runFixedJ11Turn,pacedProviderFetch});
     // Existing Service Binding route only; public Worker and previews remain
     // disabled. No caller-authored prompts, tool execution, or target hosts.
     // Fixed five-skill discovery research behind the EXISTING private Service

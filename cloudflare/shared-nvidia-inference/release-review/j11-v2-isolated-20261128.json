@@ -1,0 +1,64 @@
+{
+  "schema": "commandcenter.nvidia.j11_isolated_v2_source_review.v1",
+  "run_id": "MW-20261128120830038",
+  "review_scope": "J11_ONLY_SOURCE_CANDIDATE__NO_RELEASE_OR_PROVIDER_ADMISSION",
+  "existing_account_role": "ORIGINAL_SLENDERIQ",
+  "existing_worker": "cc-shared-nvidia-inference",
+  "preserved_v2_base_commit": "7ff97c4982b32cf08900dea000dd269a1f9d8ff1",
+  "upstream_j11_integration_head": "9f3586de8c09dec2c9ee6d0a86a78aae20d3e676",
+  "chosen_branch": "release/nvidia-j11-v2-isolated-20261128",
+  "source_overlay": [
+    {
+      "path": "cloudflare/shared-nvidia-inference/src/j11_fixed_turn.js",
+      "sha": "e5f25cd1197e1b78c35d71bdd3c9ab92625ea820"
+    },
+    {
+      "path": "cloudflare/shared-nvidia-inference/src/j11_private_route.js",
+      "sha": "8605ff93983ea462235630f1b50b33b71117a24b"
+    },
+    {
+      "path": "cloudflare/shared-nvidia-inference/local-probe/src/j11_caller.js",
+      "sha": "39974273ace8f2a3015a9c79a3f2f5803a60a1df"
+    },
+    {
+      "path": "cloudflare/shared-nvidia-inference/local-probe/wrangler.j11.jsonc",
+      "sha": "50f68eee67263d48ad456928bac1086f0fe36f1d"
+    },
+    {
+      "path": "cloudflare/shared-nvidia-inference/tests/j11_fixed_turn.control.json",
+      "sha": "79ed297019e60c7b505ddff03632e3fea30506df"
+    },
+    {
+      "path": "cloudflare/shared-nvidia-inference/tests/j11_fixed_turn.test.mjs",
+      "sha": "91990166a2bef6e8bbe3ffdd7215fd9807619046"
+    },
+    {
+      "path": "cloudflare/shared-nvidia-inference/tests/j11_private_route.test.mjs",
+      "sha": "1c94cc8730d1746acae27da18d1a782a2f85825e"
+    },
+    {
+      "path": "cloudflare/shared-nvidia-inference/tests/j11_caller.test.mjs",
+      "sha": "b77c97ad0879bb4b6b75e6ce54ef5d475e2bde6a"
+    }
+  ],
+  "index_baseline_blob": "217bfa4eca343c237ee04d8610f67e26b352360f",
+  "index_modified_only_for_j11_route": true,
+  "excluded_crosslane": [
+    "visual_fixture_runner",
+    "visual_fixture_caller",
+    "visual_fixture_tests",
+    "nvidia-visual-fixture route"
+  ],
+  "required_runtime_guards": {
+    "workers_dev": false,
+    "preview_urls": false,
+    "existing_secret_reference": "NVIDIA_API_KEY Secrets Store",
+    "diagnostic_enabled": "0",
+    "cumulative_budget": "INDEPENDENTLY_UNVERIFIED",
+    "private_service_binding_only": true
+  },
+  "source_ci": "PENDING",
+  "production_release": false,
+  "provider_inference_calls": 0,
+  "next": "Owner review exact isolated diff and existing bound-source release, then account-wide reserved fixed task one-turn; do not deploy this branch automatically."
+}
