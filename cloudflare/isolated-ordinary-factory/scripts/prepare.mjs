@@ -112,6 +112,7 @@ export function build(accountId,{outDir=OUT}={}){
   // Native static release uses the same private queue, one-shot ledger and
   // existing credentials. Exact isolated canary only; no new mutation flags.
   src['native-static-assets.mjs']=readFileSync(join(PACKAGE,'src','native-static-assets.mjs'),'utf8');
+  src['native-static-bounded-plan.mjs']=readFileSync(join(PACKAGE,'src','native-static-bounded-plan.mjs'),'utf8');
   src['native-static-stage.mjs']=readFileSync(join(PACKAGE,'src','native-static-stage.mjs'),'utf8');
   src['index.js']="import {runStaticVersion,runStaticPrivateRelease} from './native-static-stage.mjs';\n"+src['index.js'];
   src['index.js']=exactlyOnce(src['index.js'],
