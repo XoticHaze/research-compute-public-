@@ -45,3 +45,106 @@ test("disabled bridge and absent dedicated Editor cannot read broker token or ca
   await assert.rejects(stagePiSigner({...env,PI_SIGNER_STAGE_ENABLED:"1"},{}),/review_rpc_missing/);
   assert.equal(reads,0);
 });
+
+const priorVersion="11111111-1111-1111-1111-111111111111";
+const stagedVersion="22222222-2222-2222-2222-222222222222";
+const deployment="33333333-3333-3333-3333-333333333333";
+async function fakeStage(exercise,{failPost=false,drift=false}={}){
+  const raw=Object.fromEntries(FILES.map(n=>[n,new TextEncoder().encode("synthetic module "+n)]));
+  const files=Object.fromEntries(await Promise.all(FILES.map(async n=>[n,await sha256(raw[n])])));
+  const release={source_sha:"b".repeat(40),files,package_sha256:await sha256(canonical(files))};
+  const bindings=[{name:"PI_OWNER_APPROVER",type:"durable_object_namespace",class_name:"PiOwnerApprovalState",namespace_id:"fixture-do"},
+    {name:"PI_OWNER_ACCESS_AUD",type:"plain_text",text:"fixture-aud"},
+    {name:"PI_OWNER_SIGNER_ALLOWED_EMAILS",type:"plain_text",text:"fixture@example.invalid"},
+    {name:"PI_OWNER_QUEUE_GITHUB_TOKEN",type:"secret_text"},
+    {name:"PI_OWNER_ENROLLED_PUB_SHA256",type:"plain_text",text:"a".repeat(64)}];
+  const runtime={compatibility_date:"2026-11-13",compatibility_flags:[],exports:{PiOwnerApprovalState:{type:"durable-object",storage:"sqlite",state:"created"}}};
+  let latest=priorVersion, reserved=false, posts=0, terminal=null, tokenReads=0;
+  const response=result=>new Response(JSON.stringify({success:true,result}));
+  const original=globalThis.fetch;
+  globalThis.fetch=async (url,init={})=>{
+    const u=new URL(url);
+    if(u.origin==="https://raw.githubusercontent.com"){
+      const name=u.pathname.split("/").at(-1);
+      assert.ok(FILES.includes(name));
+      return new Response(raw[name]);
+    }
+    assert.equal(u.origin,"https://api.cloudflare.com");
+    const prefix="/client/v4/accounts/"+ACCOUNT+"/workers/scripts/"+TARGET;
+    assert.ok(u.pathname.startsWith(prefix));
+    const path=u.pathname.slice(prefix.length);
+    if(init.method==="POST"){
+      assert.equal(path,"/versions");assert.equal(u.search,"?bindings_inherit=strict");
+      posts++;
+      const metadata=JSON.parse(await init.body.get("metadata").text());
+      assert.equal(metadata.main_module,"index.js");
+      assert.deepEqual(metadata.exports,runtime.exports);
+      assert.equal(metadata.bindings.length,bindings.length);
+      assert.ok(metadata.bindings.every(b=>b.type==="inherit"&&b.version_id==="latest"));
+      for(const name of FILES)assert.deepEqual(new Uint8Array(await init.body.get(name).arrayBuffer()),raw[name]);
+      latest=stagedVersion;
+      if(failPost)throw Error("synthetic response lost after upload");
+      return response({id:stagedVersion});
+    }
+    if(path==="/deployments")return response({deployments:[{id:deployment,created_on:"2026-12-01T01:00:00Z",versions:[{version_id:priorVersion,percentage:100}]}]});
+    if(path==="/versions")return response({items:[{id:latest}]});
+    if(path==="/versions/"+priorVersion||path==="/versions/"+stagedVersion){
+      const current=path.endsWith(priorVersion);
+      return response({id:current?priorVersion:stagedVersion,resources:{bindings,
+        script_runtime:runtime,script:{etag:(current?"c":"d").repeat(64),handlers:["fetch","scheduled"]}}});
+    }
+    if(path==="/subdomain")return response({enabled:true,previews_enabled:drift});
+    if(path==="/schedules")return response({schedules:[]});
+    throw Error("unexpected provider path "+path);
+  };
+  const env={CLOUDFLARE_ACCOUNT_ID:ACCOUNT,PI_SIGNER_DEPLOY_BRIDGE_ENABLED:"1",PI_SIGNER_STAGE_ENABLED:"1",
+    PI_SIGNER_EDITOR_TOKEN:{get:async()=>{tokenReads++;return "synthetic-not-a-real-token";}},
+    MAINTENANCE_LEDGER:{idFromName:x=>x,get:()=>({fetch:async(url,init)=>{
+      const body=JSON.parse(init.body);
+      if(url.endsWith("/pi-signer-stage-reserve")){
+        if(reserved)return new Response("",{status:409});
+        reserved=true;return new Response("{}");
+      }
+      if(url.endsWith("/pi-signer-stage-terminal")){terminal=body;return new Response("{}");}
+      throw Error("unexpected ledger path");
+    }})}};
+  try{await exercise({env,release,stats:()=>({latest,reserved,posts,terminal,tokenReads})});}
+  finally{globalThis.fetch=original;}
+}
+async function approvalFor(env,release){
+  const pre=await preparePiSigner(env,release),now=Math.floor(Date.now()/1000);
+  const c={schema:SCHEMA,request_id:"pisig-stage-"+"a".repeat(32),action:"stage",account_id:ACCOUNT,target_worker:TARGET,release,
+    expected_active_version:pre.expected_active_version,expected_snapshot_sha256:pre.expected_snapshot_sha256,
+    not_before:now-1,expires_at:now+300};
+  const [reviewEnv,w]=await signed(c);
+  env.MAINTENANCE_AUTHORITY={verifyPiSignerDeployReview:wrapper=>verifyReview(reviewEnv,wrapper)};
+  return w;
+}
+test("provider fixture stages exact bytes after review and preserves traffic; no replay",async()=>{
+  await fakeStage(async({env,release,stats})=>{
+    const w=await approvalFor(env,release);
+    const receipt=await stagePiSigner(env,w);
+    assert.equal(receipt.status,"STAGED_PROVIDER_METADATA_VERIFIED_NOT_PROMOTED");
+    assert.equal(receipt.staged_version,stagedVersion);assert.equal(receipt.traffic_promoted,false);
+    assert.deepEqual(stats().terminal,receipt);assert.equal(stats().posts,1);
+    await assert.rejects(stagePiSigner(env,w),/latest_not_active/);
+    assert.equal(stats().posts,1);
+  });
+});
+test("ambiguous version POST keeps immutable indeterminate terminal and no replay",async()=>{
+  await fakeStage(async({env,release,stats})=>{
+    const w=await approvalFor(env,release);
+    const receipt=await stagePiSigner(env,w);
+    assert.equal(receipt.status,"INDETERMINATE_RECONCILE_NO_REPLAY");
+    assert.equal(stats().reserved,true);assert.equal(stats().posts,1);
+    assert.deepEqual(stats().terminal,receipt);
+    await assert.rejects(stagePiSigner(env,w),/latest_not_active/);
+    assert.equal(stats().posts,1);
+  },{failPost:true});
+});
+test("unapproved preview ingress rejected before reservation or upload",async()=>{
+  await fakeStage(async({env,release,stats})=>{
+    await assert.rejects(preparePiSigner(env,release),/ingress_or_schedule_unverified/);
+    assert.equal(stats().posts,0);assert.equal(stats().reserved,false);
+  },{drift:true});
+});

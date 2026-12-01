@@ -9,8 +9,11 @@ const sha=x=>createHash('sha256').update(x).digest('hex');
 const sourcePath='cloudflare/reference-release-maintainer/src/index.js';
 const source=fs.readFileSync(sourcePath,'utf8');
 assert.ok(source.includes('import { WorkerEntrypoint } from "cloudflare:workers";'));
+const bridgeURL=new URL('../cloudflare/reference-release-maintainer/src/pi-signer-deploy-bridge.mjs',import.meta.url).href;
 const code=source.replace('import { WorkerEntrypoint } from "cloudflare:workers";',
-  'class WorkerEntrypoint {}')+'\nexport { maintainManifest };';
+  'class WorkerEntrypoint {}')
+  .replace('"./pi-signer-deploy-bridge.mjs"',JSON.stringify(bridgeURL))
+  +'\nexport { maintainManifest };';
 const module=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
 const {maintainManifest}=module;
 const brokerSource='cloudflare/reference-release-broker/src/';
