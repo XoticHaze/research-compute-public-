@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {webcrypto} from "node:crypto";
 import {ACCOUNT,TARGET,FILES,SCHEMA,canonical,sha256,reviewPayload,verifyReview,validateReview} from "../src/pi-signer-deploy-review.mjs";
+import {pollPiSignerDeploymentQueue} from "../src/pi-signer-deploy-queue.mjs";
 import {preparePiSigner,stagePiSigner} from "../../reference-release-maintainer/src/pi-signer-deploy-bridge.mjs";
 globalThis.crypto ??= webcrypto;
 const now=1796112000;
@@ -27,7 +28,7 @@ test("real ephemeral independent Ed25519 review binds exact fixed target and rel
 });
 test("other accounts, workers, actions, expired review and unknown modules denied",async()=>{
   const c=await sample();
-  for(const patch of [{account_id:"x"},{target_worker:"reference-release-broker-v1"},{action:"promote"},{expires_at:now},{expires_at:now+901},{arbitrary_url:"https://example.invalid"},{release:{...c.release,files:{...c.release.files,"extra.js":"a".repeat(64)}}}]){
+  for(const patch of [{account_id:"x"},{target_worker:"reference-release-broker-v1"},{action:"promote"},{expires_at:now},{expires_at:now+1801},{arbitrary_url:"https://example.invalid"},{release:{...c.release,files:{...c.release.files,"extra.js":"a".repeat(64)}}}]){
     await assert.rejects(validateReview({...c,...patch},now));
   }
 });
@@ -147,4 +148,65 @@ test("unapproved preview ingress rejected before reservation or upload",async()=
     await assert.rejects(preparePiSigner(env,release),/ingress_or_schedule_unverified/);
     assert.equal(stats().posts,0);assert.equal(stats().reserved,false);
   },{drift:true});
+});
+
+test("fixed Git queue publishes immutable prepare receipt and refuses changed same-ID proposal",async()=>{
+  const release=(await sample()).release;
+  let proposal={schema:"commandcenter.neutral.pi_signer_deployment_proposal.v1",action:"prepare",request_id:"pisig-prepare-"+"c".repeat(32),release};
+  let stored=null,writes=0,prepares=0;
+  const original=globalThis.fetch;
+  const make=doc=>new Response(JSON.stringify({sha:"a".repeat(40),encoding:"base64",content:Buffer.from(canonical(doc)).toString("base64")}));
+  globalThis.fetch=async(url,init={})=>{
+    const u=new URL(url);
+    assert.equal(u.origin,"https://api.github.com");
+    if(u.pathname.endsWith("/signer-deployment-proposal.json")){
+      assert.equal(u.searchParams.get("ref"),"pi-node-inbox");return make(proposal);
+    }
+    assert.ok(u.pathname.endsWith("/signer-deployment-results/"+proposal.request_id+".json"));
+    if(init.method==="PUT"){
+      writes++;const body=JSON.parse(init.body);assert.equal(body.branch,"pi-node-outbox");
+      assert.equal(body.sha,undefined);
+      stored=JSON.parse(Buffer.from(body.content,"base64").toString("utf8"));
+      return new Response(JSON.stringify({content:{sha:"a".repeat(40)}}));
+    }
+    return stored?make(stored):new Response("",{status:404});
+  };
+  const env={PI_SIGNER_BRIDGE_QUEUE_ENABLED:"1",PI_SIGNER_BRIDGE_QUEUE_TOKEN:{get:async()=>"synthetic-fixture-token"},
+    MAINTAINER:{preparePiSignerDeployment:async()=>{prepares++;return {secret_material_included:false,root_authority_granted:false};}}};
+  try{
+    assert.equal((await pollPiSignerDeploymentQueue(env)).status,"RECEIPT_VERIFIED");
+    assert.equal((await pollPiSignerDeploymentQueue(env)).status,"EXISTING_READONLY_RECEIPT");
+    assert.equal(writes,1);assert.equal(prepares,1);
+    proposal={...proposal,release:{...release,source_sha:"f".repeat(40)}};
+    await assert.rejects(pollPiSignerDeploymentQueue(env),/receipt_replay_drift/);
+    assert.equal(writes,1);
+  }finally{globalThis.fetch=original;}
+});
+test("already committed stage terminal exports after expiry without invoking stage again",async()=>{
+  const claims=await sample(),requestId=claims.request_id;
+  const proposal={schema:"commandcenter.neutral.pi_signer_deployment_proposal.v1",action:"stage",request_id:requestId,
+    review:{claims,reviewer_spki_sha256:"a".repeat(64),signature_b64:"expired-fixture"}};
+  const receipt={request_id:requestId,secret_material_included:false,root_authority_granted:false,status:"INDETERMINATE_RECONCILE_NO_REPLAY"};
+  const terminal={review_sha256:await sha256(canonical(claims)),receipt};
+  let stored=null,calls=0;
+  const original=globalThis.fetch;
+  const make=doc=>new Response(JSON.stringify({sha:"b".repeat(40),encoding:"base64",content:Buffer.from(canonical(doc)).toString("base64")}));
+  globalThis.fetch=async(url,init={})=>{
+    const u=new URL(url);
+    assert.equal(u.origin,"https://api.github.com");
+    if(u.pathname.endsWith("/signer-deployment-proposal.json"))return make(proposal);
+    if(init.method==="PUT"){
+      calls++;stored=JSON.parse(Buffer.from(JSON.parse(init.body).content,"base64").toString("utf8"));
+      return new Response(JSON.stringify({content:{sha:"b".repeat(40)}}));
+    }
+    return stored?make(stored):new Response("",{status:404});
+  };
+  try{
+    const env={PI_SIGNER_BRIDGE_QUEUE_ENABLED:"1",PI_SIGNER_BRIDGE_QUEUE_TOKEN:{get:async()=>"synthetic-fixture-token"},
+      MAINTAINER:{readPiSignerStageReceipt:async()=>terminal,stagePiSignerDeployment:async()=>{throw Error("unexpected replay");}}};
+    assert.equal((await pollPiSignerDeploymentQueue(env)).status,"RECEIPT_VERIFIED");
+    assert.deepEqual(stored.receipt,receipt);
+    assert.equal((await pollPiSignerDeploymentQueue(env)).status,"RECEIPT_VERIFIED");
+    assert.equal(calls,1);
+  }finally{globalThis.fetch=original;}
 });

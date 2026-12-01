@@ -1,5 +1,6 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { verifyReview as verifyPiSignerReview } from "./pi-signer-deploy-review.mjs";
+import { pollPiSignerDeploymentQueue } from "./pi-signer-deploy-queue.mjs";
 import { buildOwnerApprovedPve7Grant, validatePve7SigningRequest,
          pve7Payload, validatePve7IssuedEnvelope,
          PVE7_ENVELOPE, PVE7_SIG_FORMAT } from "./pve7-grant.mjs";
@@ -463,6 +464,11 @@ export default class ReferenceMaintenanceAuthority extends WorkerEntrypoint {
   }
 
   async scheduled(controller) {
+    if(this.env.PI_SIGNER_BRIDGE_QUEUE_ENABLED==="1"){
+      // Separate action purpose; a queue error must not suppress broker maintenance.
+      try{await pollPiSignerDeploymentQueue(this.env);}
+      catch{console.warn("PI_SIGNER_DEPLOYMENT_QUEUE_HELD");}
+    }
     if (String(this.env.AUTO_APPLY_ENABLED || "0") !== "1") return;
     const approvedSourceSha = validateSourceSha(this.env.APPROVED_BROKER_SOURCE_SHA);
     const prior = await automationState(this.env);

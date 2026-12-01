@@ -252,6 +252,14 @@ export class MaintenanceLedger {
     const url = new URL(request.url);
     // Separate target-serialized ledger identity for signer staging. No generic
     // lock clearing or repeat execution; reconciliation is independently gated.
+    if(request.method==="GET" && url.pathname==="/pi-signer-stage-receipt"){
+      const id=url.searchParams.get("request_id");
+      if(!/^pisig-stage-[a-f0-9]{32}$/.test(id||""))return json({error:"invalid"},400);
+      const prior=await this.state.storage.get("pi_signer_stage_reservation");
+      const receipt=await this.state.storage.get("pi_signer_stage_terminal");
+      if(prior?.request_id!==id||receipt?.request_id!==id)return json({error:"not_found"},404);
+      return json({review_sha256:prior.review_sha256,receipt});
+    }
     if (request.method==="POST" && url.pathname==="/pi-signer-stage-reserve") {
       const body=await request.json().catch(()=>null);
       if(!/^pisig-stage-[a-f0-9]{32}$/.test(body?.request_id||"") ||
@@ -454,6 +462,15 @@ export default class ReferenceReleaseMaintainer extends WorkerEntrypoint {
   }
   async stagePiSignerDeployment(wrapper) {
     return stagePiSigner(this.env,wrapper);
+  }
+  async readPiSignerStageReceipt(requestId){
+    if(!/^pisig-stage-[a-f0-9]{32}$/.test(requestId||"")||!this.env.MAINTENANCE_LEDGER)
+      throw Error("pi_signer_receipt_request_rejected");
+    const ledger=this.env.MAINTENANCE_LEDGER.get(this.env.MAINTENANCE_LEDGER.idFromName("pi-signer-stage-v1"));
+    const response=await ledger.fetch("https://maintenance-ledger/pi-signer-stage-receipt?request_id="+requestId);
+    if(response.status===404)return null;
+    if(!response.ok)throw Error("pi_signer_receipt_read_rejected");
+    return response.json();
   }
 
   async maintain(wrapper) {

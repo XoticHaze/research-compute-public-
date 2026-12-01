@@ -47,7 +47,7 @@ export async function validateReview(claims,now=Math.floor(Date.now()/1000)) {
     throw Error("pi_signer_review_scope_rejected");
   if(!Number.isSafeInteger(claims.not_before)||!Number.isSafeInteger(claims.expires_at)
     || claims.not_before>now || claims.expires_at<=now
-    || claims.expires_at-claims.not_before>900)
+    || claims.expires_at-claims.not_before>1800)
     throw Error("pi_signer_review_expired_or_unbounded");
   validateRelease(claims.release);
   if(await sha256(canonical(claims.release.files))!==claims.release.package_sha256)
