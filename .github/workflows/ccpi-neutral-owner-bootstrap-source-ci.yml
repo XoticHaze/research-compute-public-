@@ -38,7 +38,7 @@ jobs:
           node --check cloudflare/pi-owner-authority/src/pi_owner_approval.js
           node --check cloudflare/pi-owner-authority/src/independent_release_issuer.mjs
           node --check cloudflare/pi-owner-authority/src/independent_release_issuer_command.mjs
-          node --test cloudflare/pi-owner-authority/tests/history_storage_consent.test.mjs \
+          node --experimental-loader ./cloudflare/pi-owner-authority/tests/cloudflare-workers-test-loader.mjs --test cloudflare/pi-owner-authority/tests/history_storage_consent.test.mjs \
             cloudflare/pi-owner-authority/tests/scheduled_root_permit.test.js \
             cloudflare/pi-owner-authority/tests/issuer_enrollment.test.mjs \
             cloudflare/pi-owner-authority/tests/issuer.test.mjs \
@@ -62,4 +62,4 @@ jobs:
           ! grep -q '../../operator-console/' cloudflare/pi-owner-authority/src/index.js
           node --check cloudflare/pi-owner-authority/src/index.js
           node --check cloudflare/pi-owner-authority/src/pi_owner_approval.js
-          node tests/pi_owner_cloudflare_primary_authority_contract.mjs
+          node --experimental-loader ./cloudflare/pi-owner-authority/tests/cloudflare-workers-test-loader.mjs tests/pi_owner_cloudflare_primary_authority_contract.mjs

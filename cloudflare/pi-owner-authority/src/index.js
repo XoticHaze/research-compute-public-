@@ -1,3 +1,4 @@
+import { WorkerEntrypoint } from "cloudflare:workers";
 import { scheduledRootPermit } from './scheduled_root_permit.js';
 // Independently administered neutral-account Cloudflare ONLY Pi root authorization service.
 // This script MUST NOT be deployed by GitHub-controlled Worker credentials.
@@ -533,3 +534,34 @@ export default {
     }
   },
 };
+
+ 
+// Private named Service Binding only. Does not inherit owner Access identity,
+// issue grants, accept a caller-selected operation, or expose a public route.
+// The independently admitted neutral maintainer may verify signer continuity
+// without retaining a human session. Public owner UI remains unchanged.
+export class PiSignerMaintenanceReadback extends WorkerEntrypoint {
+  async fetch(){return response({error:"not_found"},404);}
+  async inspect(){
+    const s=await status(this.env);
+    return {
+      schema:"commandcenter.neutral.pi_signer_runtime_identity.v1",
+      initialized:s.initialized===true,enrolled:s.enrolled===true,
+      public_key_sha256:SHA256.test(s.public_key_sha256||"")?s.public_key_sha256:null,
+      root_public_key_matches_enrolled_pin:SHA256.test(s.public_key_sha256||"")
+        && s.public_key_sha256===this.env.PI_OWNER_ENROLLED_PUB_SHA256,
+      queue_configured:s.queue_configured===true,
+      isolated_cloudflare_signer_enabled:s.isolated_cloudflare_signer_enabled===true,
+      first_issue_enabled:s.first_issue_enabled===true,
+      root_enroll_enabled:s.root_enroll_enabled===true,
+      normal_release_enabled:s.normal_release_enabled===true,
+      bot_rejoin_enabled:s.bot_rejoin_enabled===true,
+      scheduled_root_enabled:s.scheduled_root_enabled===true,
+      history_storage_enabled:s.history_storage_enabled===true,
+      independent_release_issuer_configured:s.independent_release_issuer_configured===true,
+      issuer_owner_enrollment_enabled:s.issuer_owner_enrollment_enabled===true,
+      bootstrap_permit_configured:s.bootstrap_permit_configured===true,
+      public_ingress_authorized:false,root_authority_granted:false,secret_material_included:false
+    };
+  }
+}

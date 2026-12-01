@@ -7,7 +7,7 @@
     "common_base": "bde4b486ac3642ce28da69a23e74feebcfe525a5"
   },
   "candidate_blobs": {
-    "cloudflare/pi-owner-authority/src/index.js": "39ab82b21019afa35ba16167df2a8fd69e540e22",
+    "cloudflare/pi-owner-authority/src/index.js": "d864d13797d35fb9ef8a003d7b81fbe6f448d4f2",
     "cloudflare/pi-owner-authority/src/pi_owner_approval.js": "c5da2999f0b3d35c8689f087026b62f5ffc5f16a",
     "cloudflare/pi-owner-authority/src/scheduled_root_permit.js": "039447d887f0228ed81702c23ce3d6f277e798b4",
     "cloudflare/pi-owner-authority/src/independent_release_issuer.mjs": "bc0538d7ae2db1302417caa2f7488cc88682fb49",
@@ -17,13 +17,14 @@
     "cloudflare/pi-owner-authority/tests/issuer.test.mjs": "47f2c9b61ca545bce5133eecd8308a013b3d1f55",
     "cloudflare/pi-owner-authority/wrangler.jsonc": "b70e769e369e795526da436df5c3119ab20c314b",
     "cloudflare/pi-owner-authority/SCHEDULED_ROOT_RELEASE.md": "5f0f1046a35bee5f8e0416865df9c9c4535aed31",
-    ".github/workflows/ccpi-neutral-owner-bootstrap-source-ci.yml": "ba1ec72f769bf497fa385484076eec028462419b",
-    "cloudflare/pi-owner-authority/tests/history_storage_consent.test.mjs": "311db2d1df81a48dbd801054f7b5581a500733f7",
-    "cloudflare/pi-owner-authority/tests/issuer_command_integration.test.mjs": "35499ac99e407415ba18eba736907be366996bd7"
+    ".github/workflows/ccpi-neutral-owner-bootstrap-source-ci.yml": "f7ffccc4b3ba4cc942c8d4e3ac9289dd91f42be9",
+    "cloudflare/pi-owner-authority/tests/history_storage_consent.test.mjs": "3600ba8c95e765d92b0ec77ce661917fc442009c",
+    "cloudflare/pi-owner-authority/tests/issuer_command_integration.test.mjs": "35499ac99e407415ba18eba736907be366996bd7",
+    "cloudflare/pi-owner-authority/tests/cloudflare-workers-test-loader.mjs": "9a711d59949aaab35cf8131c636c1f5dcaf60afb"
   },
   "existing_worker": "research-compute-public",
   "preserve_protected_canonical_pin": "1e209395ac28e39b220762f67c27d8b8826b3fce",
-  "qualification": "HISTORICAL_PUBLIC_26_OF_26__NEW_STORAGE_MAILBOX_REGRESSIONS_PENDING__PROTECTED_SIGNER_PIN_HELD",
+  "qualification": "HISTORICAL_PUBLIC_30_OF_30__PRIVATE_READBACK_REGRESSION_PENDING__PROTECTED_SIGNER_PIN_HELD",
   "constraints": [
     "Existing signer, DO and root key only",
     "Scheduled path remains root-release-only and independently permitted",
@@ -67,5 +68,13 @@
     "execution": "PENDING_EXACT_PUBLIC_SOURCE_WORKFLOW",
     "scope": "synthetic fetch and fixture signature shape only; historical real ephemeral Ed25519 tests retained",
     "runtime_files_changed": false
+  },
+  "private_maintenance_readback": {
+    "named_entrypoint": "PiSignerMaintenanceReadback",
+    "root_authority_granted": false,
+    "public_ingress": false,
+    "source_only": true,
+    "scope": "read-only trust/queue/closed-first-issue and purpose status; no PEM, secret, owner impersonation or signature issuance",
+    "tests_pending": true
   }
 }

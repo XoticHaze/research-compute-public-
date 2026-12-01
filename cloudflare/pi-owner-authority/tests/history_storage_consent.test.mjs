@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto, createHash } from 'node:crypto';
-import ownerWorker from '../src/index.js';
+import ownerWorker, { PiSignerMaintenanceReadback } from '../src/index.js';
 import {
   validatePiHistoryStorageConsent, readPiStorageConsentReceipt,
   publishPiStorageConsentGrant,
@@ -392,4 +392,31 @@ test('history mailbox grant CAS failure never publishes executable request',asyn
     assert.deepEqual(writes,[grantPath]);
     assert.equal(files.has(requestPath),false);
   });
+});
+
+ 
+test("private signer maintenance readback reports exact trust without key, token or mutation",async()=>{
+  const fingerprint="a".repeat(64);
+  const calls=[];
+  const env={PI_OWNER_ENROLLED_PUB_SHA256:fingerprint,PI_OWNER_QUEUE_GITHUB_TOKEN:"fixture-secret-not-exported",
+    PI_OWNER_SIGNER_ENABLED:"1",PI_OWNER_NORMAL_RELEASE_ENABLED:"1",
+    PI_OWNER_APPROVER:{idFromName:x=>x,get:()=>({fetch:async req=>{
+      calls.push([req.method,new URL(req.url).pathname]);
+      return new Response(JSON.stringify({initialized:true,enrolled:true,public_key_sha256:fingerprint,
+        public_key_pem:"fixture-public-pem-not-exported",independent_release_issuer_configured:false}));
+    }})}};
+  const readback=new PiSignerMaintenanceReadback({},env);
+  const out=await readback.inspect();
+  assert.equal(out.schema,"commandcenter.neutral.pi_signer_runtime_identity.v1");
+  assert.equal(out.root_public_key_matches_enrolled_pin,true);
+  assert.equal(out.queue_configured,true);
+  assert.equal(out.root_authority_granted,false);
+  assert.equal(out.public_ingress_authorized,false);
+  assert.equal(out.secret_material_included,false);
+  assert.equal(out.first_issue_enabled,false);
+  assert.equal(out.root_enroll_enabled,false);
+  assert.equal(JSON.stringify(out).includes("fixture"),false);
+  assert.deepEqual(calls,[["GET","/status"]]);
+  assert.equal((await readback.fetch()).status,404);
+  assert.equal((await new PiSignerMaintenanceReadback({}, {...env,PI_OWNER_ENROLLED_PUB_SHA256:"b".repeat(64)}).inspect()).root_public_key_matches_enrolled_pin,false);
 });
