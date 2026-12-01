@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {webcrypto} from "node:crypto";
+import {webcrypto,generateKeyPairSync} from "node:crypto";
+import {reviewerIdentity,issueReviewedDeployment} from "../src/pi-signer-deploy-review-issuer.mjs";
 import {readFile} from "node:fs/promises";
 import {ACCOUNT,TARGET,FILES,SCHEMA,canonical,sha256,reviewPayload,verifyReview,validateReview} from "../src/pi-signer-deploy-review.mjs";
 import {pollPiSignerDeploymentQueue} from "../src/pi-signer-deploy-queue.mjs";
@@ -434,4 +435,26 @@ test("completed promotion queue receipt recovers after expiry from independent d
     assert.equal((await pollPiSignerDeploymentQueue(env)).status,"RECEIPT_VERIFIED");
     assert.equal(writes,1);assert.deepEqual(stored.receipt,receipt);
   }finally{globalThis.fetch=original;}
+});
+
+test("existing independent issuer key can issue a separately admitted exact deploy review, not a Git-only approval",async()=>{
+  const claims=await sample();
+  const key=generateKeyPairSync("ed25519").privateKey;
+  // Public CI fixture only; production role admission/key files are never read.
+  const {createPublicKey}=await import("node:crypto");
+  const fingerprint=await sha256(createPublicKey(key).export({type:"spki",format:"der"}));
+  const admission={schema:"commandcenter.neutral.pi_signer_deploy_reviewer_admission.v1",enabled:true,account_id:ACCOUNT,target_worker:TARGET,
+    purpose:"INDEPENDENT_PI_SIGNER_DEPLOY_REVIEW_ONLY",reviewer_spki_sha256:fingerprint};
+  const review={schema:"commandcenter.neutral.pi_signer_independent_deployment_review.v1",review_id:"a".repeat(32),
+    request_id:claims.request_id,claims_sha256:await sha256(canonical(claims)),reviewer_spki_sha256:fingerprint,
+    not_before:now-10,expires_at:now+600};
+  const who=await reviewerIdentity(key,admission);
+  const envelope=await issueReviewedDeployment({claims,review,admission,key},now);
+  assert.deepEqual(await verifyReview({PI_SIGNER_DEPLOY_REVIEW_ENABLED:"1",
+    PI_SIGNER_DEPLOY_REVIEWER_SPKI_SHA256:who.reviewer_spki_sha256,PI_SIGNER_DEPLOY_REVIEWER_SPKI_B64:who.reviewer_spki_b64},envelope,now),claims);
+  await assert.rejects(issueReviewedDeployment({claims,review:null,admission,key},now));
+  await assert.rejects(issueReviewedDeployment({claims,review,admission:{...admission,enabled:false},key},now),/not_admitted/);
+  await assert.rejects(issueReviewedDeployment({claims:{...claims,expected_snapshot_sha256:"f".repeat(64)},review,admission,key},now),/review_mismatch/);
+  await assert.rejects(issueReviewedDeployment({claims,review:{...review,expires_at:now+20},admission,key},now),/review_expired/);
+  await assert.rejects(issueReviewedDeployment({claims,review,admission:{...admission,reviewer_spki_sha256:"b".repeat(64)},key},now),/identity_mismatch/);
 });
