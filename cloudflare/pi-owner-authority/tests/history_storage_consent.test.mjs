@@ -4,6 +4,7 @@ import { webcrypto, createHash } from 'node:crypto';
 import ownerWorker from '../src/index.js';
 import {
   validatePiHistoryStorageConsent, readPiStorageConsentReceipt,
+  publishPiStorageConsentGrant,
   canonicalPiJson, PiOwnerApprovalState,
 } from '../src/pi_owner_approval.js';
 
@@ -287,4 +288,108 @@ test('owner cannot sign a hand-edited storage request not matching staged CC pro
   }finally{
     globalThis.fetch=prior;
   }
+});
+
+ 
+// Synthetic Git transport only. Never call the real GitHub or Cloudflare APIs.
+async function withStorageMailbox(exercise) {
+  const requestPath = 'pi-node/storage-consent-request.json';
+  const grantPath = 'pi-node/storage-consent-signed-approval.json';
+  const files = new Map();
+  const writes = [];
+  let failPath = null;
+  const original = globalThis.fetch;
+  const blob = raw => createHash('sha1').update(
+    Buffer.concat([Buffer.from('blob '+Buffer.byteLength(raw)),Buffer.from([0]),Buffer.from(raw)])
+  ).digest('hex');
+  function seed(path,doc) {
+    const raw=canonicalPiJson(doc);
+    files.set(path,{sha:blob(raw),raw});
+  }
+  globalThis.fetch=async (url,opts={})=>{
+    const u=new URL(url);
+    const prefix='/repos/XoticHaze/CommandCenter-gate-control/contents/';
+    assert.equal(u.origin,'https://api.github.com');
+    assert.ok(u.pathname.startsWith(prefix));
+    const path=u.pathname.slice(prefix.length);
+    assert.ok([requestPath,grantPath].includes(path));
+    const old=files.get(path);
+    if(opts.method==='PUT'){
+      const body=JSON.parse(opts.body);
+      assert.equal(body.branch,'pi-node-inbox');
+      writes.push(path);
+      if(failPath===path){failPath=null;return new Response('',{status:409});}
+      if((old && body.sha!==old.sha)||(!old && body.sha!==undefined))
+        return new Response('',{status:409});
+      const raw=Buffer.from(body.content,'base64').toString('utf8');
+      const next={sha:blob(raw),raw};
+      files.set(path,next);
+      return new Response(JSON.stringify({content:{sha:next.sha}}),{status:200});
+    }
+    assert.equal(u.searchParams.get('ref'),'pi-node-inbox');
+    return old ? new Response(JSON.stringify({
+      sha:old.sha,encoding:'base64',content:Buffer.from(old.raw).toString('base64'),
+    }),{status:200}) : new Response('',{status:404});
+  };
+  try {
+    await exercise({files,writes,seed,requestPath,grantPath,
+      failOnce:path=>{failPath=path;}});
+  } finally { globalThis.fetch=original; }
+}
+function syntheticStorageGrant(approval) {
+  return {...approval,key_id:'ccpi-owner-bootstrap-ed25519-v1',
+    signature_b64:Buffer.alloc(64,7).toString('base64')};
+}
+const mailboxEnv={PI_OWNER_QUEUE_GITHUB_TOKEN:'offline-fixture-not-a-live-token'};
+
+test('history grant publication verifies approval-first order and same-ID readback',async()=>{
+  const [req,approval]=sample();
+  const signed=syntheticStorageGrant(approval);
+  await withStorageMailbox(async ({files,writes,requestPath,grantPath})=>{
+    const out=await publishPiStorageConsentGrant(mailboxEnv,req,signed);
+    assert.deepEqual(writes,[grantPath,requestPath]);
+    assert.equal(out.signed_grant_blob_sha,files.get(grantPath).sha);
+    assert.equal(out.request_blob_sha,files.get(requestPath).sha);
+    assert.equal(out.root_receipt_verified,false);
+    assert.equal(out.maintenance_batch_verified,false);
+    const recovered=await publishPiStorageConsentGrant(mailboxEnv,req,signed);
+    assert.equal(recovered.recovered_exact_same_id,true);
+    assert.deepEqual(writes,[grantPath,requestPath]);
+  });
+});
+test('history mailbox recovers interrupted approval-first write without resigning',async()=>{
+  const [req,approval]=sample();
+  const signed=syntheticStorageGrant(approval);
+  await withStorageMailbox(async ({files,writes,requestPath,grantPath,failOnce})=>{
+    failOnce(requestPath);
+    await assert.rejects(publishPiStorageConsentGrant(mailboxEnv,req,signed),
+      /pi_owner_private_queue_write_failed/);
+    assert.ok(files.has(grantPath));
+    assert.equal(files.has(requestPath),false);
+    const recovered=await publishPiStorageConsentGrant(mailboxEnv,req,signed);
+    assert.equal(recovered.recovered_exact_same_id,true);
+    assert.deepEqual(writes,[grantPath,requestPath,requestPath]);
+  });
+});
+test('history mailbox refuses live foreign request and orphan same-ID request',async()=>{
+  const [req,approval]=sample();
+  const signed=syntheticStorageGrant(approval);
+  for(const orphan of [false,true]){
+    await withStorageMailbox(async ({seed,writes,requestPath})=>{
+      seed(requestPath,orphan?req:{...req,request_id:'history-other-active-fixture'});
+      await assert.rejects(publishPiStorageConsentGrant(mailboxEnv,req,signed),
+        /pi_owner_history_storage_queue_occupied_or_replay/);
+      assert.deepEqual(writes,[]);
+    });
+  }
+});
+test('history mailbox grant CAS failure never publishes executable request',async()=>{
+  const [req,approval]=sample();
+  await withStorageMailbox(async ({writes,files,requestPath,grantPath,failOnce})=>{
+    failOnce(grantPath);
+    await assert.rejects(publishPiStorageConsentGrant(mailboxEnv,req,syntheticStorageGrant(approval)),
+      /pi_owner_private_queue_write_failed/);
+    assert.deepEqual(writes,[grantPath]);
+    assert.equal(files.has(requestPath),false);
+  });
 });

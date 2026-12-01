@@ -18,12 +18,12 @@
     "cloudflare/pi-owner-authority/wrangler.jsonc": "b70e769e369e795526da436df5c3119ab20c314b",
     "cloudflare/pi-owner-authority/SCHEDULED_ROOT_RELEASE.md": "5f0f1046a35bee5f8e0416865df9c9c4535aed31",
     ".github/workflows/ccpi-neutral-owner-bootstrap-source-ci.yml": "ba1ec72f769bf497fa385484076eec028462419b",
-    "cloudflare/pi-owner-authority/tests/history_storage_consent.test.mjs": "68249ce00263f2c35f790291ec86cfca2c353304",
+    "cloudflare/pi-owner-authority/tests/history_storage_consent.test.mjs": "311db2d1df81a48dbd801054f7b5581a500733f7",
     "cloudflare/pi-owner-authority/tests/issuer_command_integration.test.mjs": "35499ac99e407415ba18eba736907be366996bd7"
   },
   "existing_worker": "research-compute-public",
   "preserve_protected_canonical_pin": "1e209395ac28e39b220762f67c27d8b8826b3fce",
-  "qualification": "PUBLIC_NATIVE_26_OF_26__PROTECTED_SIGNER_PIN_AND_LIVE_ISSUER_ADMISSION_HELD",
+  "qualification": "HISTORICAL_PUBLIC_26_OF_26__NEW_STORAGE_MAILBOX_REGRESSIONS_PENDING__PROTECTED_SIGNER_PIN_HELD",
   "constraints": [
     "Existing signer, DO and root key only",
     "Scheduled path remains root-release-only and independently permitted",
@@ -60,5 +60,12 @@
     "independent_review_producer_installed": false,
     "issuer_enrolled_in_live_do": false,
     "pi_root_release_executed": false
+  },
+  "storage_mailbox_test_extension": {
+    "test_blob": "311db2d1df81a48dbd801054f7b5581a500733f7",
+    "authored_cases": 4,
+    "execution": "PENDING_EXACT_PUBLIC_SOURCE_WORKFLOW",
+    "scope": "synthetic fetch and fixture signature shape only; historical real ephemeral Ed25519 tests retained",
+    "runtime_files_changed": false
   }
 }
