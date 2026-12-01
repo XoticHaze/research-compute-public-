@@ -106,6 +106,88 @@ jobs:
             --outdir "$RUNNER_TEMP/reference-release-maintainer-pve7-dry-run"
           echo PVE7_EXISTING_NEUTRAL_AUTHORITY_WRANGLER_DRY_RUN=PASS
           echo PVE7_NEUTRAL_PROVIDER_DEPLOYMENT_NOT_ATTEMPTED=1
+      - name: Assemble exact three-Worker source-only neutral bridge bootstrap package
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 2223
+        run: |
+          set -euo pipefail
+          # Existing source-only runner; no provider token, no live operation.
+          signer=9e16a8338d8becf0b0b3009b905cd5e241101899
+          bridge=f2be10a2422fbd2f9f1e986f221f9bc5bf3fbd21
+          git fetch --no-tags origin "$signer" "$bridge"
+          package="$RUNNER_TEMP/neutral-pi-signer-bootstrap"
+          mkdir -p "$package/source" "$package/bundles"
+          python - "$package" "$signer" "$bridge" <<'PY'
+          import hashlib, json, pathlib, subprocess, sys
+          root=pathlib.Path(sys.argv[1])
+          signer,bridge=sys.argv[2:]
+          groups=[
+            ("research-compute-public",signer,{
+              "cloudflare/pi-owner-authority/src/index.js":"d864d13797d35fb9ef8a003d7b81fbe6f448d4f2",
+              "cloudflare/pi-owner-authority/src/pi_owner_approval.js":"c5da2999f0b3d35c8689f087026b62f5ffc5f16a",
+              "cloudflare/pi-owner-authority/src/scheduled_root_permit.js":"039447d887f0228ed81702c23ce3d6f277e798b4",
+              "cloudflare/pi-owner-authority/wrangler.jsonc":"b70e769e369e795526da436df5c3119ab20c314b",
+              "cloudflare/pi-owner-authority/package.json":"0517e90b79fec4b9146f9a90f9ca9b45fa9ff18e"}),
+            ("reference-maintenance-authority-v1",bridge,{
+              "cloudflare/reference-maintenance-authority/src/index.js":"8c5f8633a335c5348e5f5aac6378a132ac62df5b",
+              "cloudflare/reference-maintenance-authority/src/pve7-grant.mjs":"6ae53632ee22dc461e67c5bbe64a5138bd592a59",
+              "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review.mjs":"bc7ae3512abdef79bf2f9942b8993fb594d363e3",
+              "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-queue.mjs":"83a808683700bc3c8227f8ff17fb10cd28c10551",
+              "cloudflare/reference-maintenance-authority/wrangler.jsonc":"3a83315dcf396afde63809a24ef6f6e39341c322"}),
+            ("reference-release-maintainer-v1",bridge,{
+              "cloudflare/reference-release-maintainer/src/index.js":"00d790e5b53bad687eef02821edeceaaec61b143",
+              "cloudflare/reference-release-maintainer/src/pi-signer-deploy-bridge.mjs":"7ec41db48fdda50a06c842ea8fa58e40797acc88",
+              "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review.mjs":"bc7ae3512abdef79bf2f9942b8993fb594d363e3",
+              "cloudflare/reference-release-maintainer/wrangler.jsonc":"85aea63d7aeaa5bc6a922e1865cf806ff9cad84a"}),
+            ("independent-review-adapter-not-worker",bridge,{
+              "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review.mjs":"bc7ae3512abdef79bf2f9942b8993fb594d363e3",
+              "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review-issuer.mjs":"6d7b3deec4d5219f155156013d0370a16c8a57c0",
+              "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review-command.mjs":"ca549e57722c2e734b9ebd4f1d8821ccbb887f7f"})]
+          sources=[]
+          for worker,rev,pins in groups:
+              for name,expected in sorted(pins.items()):
+                  obj=subprocess.check_output(["git","rev-parse",rev+":"+name],text=True).strip()
+                  if obj!=expected: raise SystemExit("source pin mismatch: "+name)
+                  raw=subprocess.check_output(["git","cat-file","blob",obj])
+                  if hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()!=obj:
+                      raise SystemExit("source bytes mismatch: "+name)
+                  dest=root/"source"/name
+                  dest.parent.mkdir(parents=True,exist_ok=True)
+                  if dest.exists() and dest.read_bytes()!=raw:
+                      raise SystemExit("cross-package collision: "+name)
+                  dest.write_bytes(raw)
+                  sources.append({"worker_or_role":worker,"source_commit":rev,"path":name,
+                      "git_blob":obj,"sha256":hashlib.sha256(raw).hexdigest(),"bytes":len(raw)})
+          doc={"schema":"commandcenter.neutral.pi_signer_bootstrap_source_package.v1",
+               "account_id":"b33595eb85f346b0d1bf201810b4499a",
+               "source_review_required":True,"provider_admitted":False,"runtime_flags_enabled":False,
+               "provider_mutations":0,"source_pins":sources,
+               "signer_source_commit":signer,"bridge_source_commit":bridge,
+               "warning":"Inert source and dry-run bundles only. Do not deploy config verbatim or replace live identities. Exact independent approval, fresh live provider snapshot, and separately authenticated existing neutral admin are required."}
+          (root/"SOURCE_MANIFEST.json").write_text(json.dumps(doc,sort_keys=True,indent=2)+"\n")
+          PY
+          cd "$package/source"
+          npx --yes wrangler@4.131.2 deploy --dry-run \
+            --config cloudflare/pi-owner-authority/wrangler.jsonc \
+            --outdir "$package/bundles/research-compute-public"
+          npx --yes wrangler@4.135.0 deploy --dry-run \
+            --config cloudflare/reference-maintenance-authority/wrangler.jsonc \
+            --outdir "$package/bundles/reference-maintenance-authority-v1"
+          npx --yes wrangler@4.135.0 deploy --dry-run \
+            --config cloudflare/reference-release-maintainer/wrangler.jsonc \
+            --outdir "$package/bundles/reference-release-maintainer-v1"
+          cd "$package"
+          find source bundles -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+          sha256sum SOURCE_MANIFEST.json >> SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          echo NEUTRAL_BRIDGE_BOOTSTRAP_SOURCE_ONLY_PACKAGE=PASS
+      - name: Attach inert exact neutral bridge bootstrap package
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 2223
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: neutral-pi-signer-bootstrap-source-only-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/neutral-pi-signer-bootstrap/
+          if-no-files-found: error
+          retention-days: 7
       - name: Verify private one-shot LIVE broker intent issuer using independent P256 signer and journal
         run: PYTHONDONTWRITEBYTECODE=1 python -B -m unittest -v tests.test_reference_private_intent_authority_adapter_v1
       - name: Verify one-time independent private grant signer installation and SQLite atomic replay
