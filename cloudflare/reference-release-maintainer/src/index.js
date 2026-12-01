@@ -1,4 +1,5 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { preparePiSigner, stagePiSigner } from "./pi-signer-deploy-bridge.mjs";
 const TARGET_WORKER = "reference-release-broker-v1";
 const EXPECTED_NEUTRAL_ACCOUNT_ID = "b33595eb85f346b0d1bf201810b4499a";
 // The protected Cloudflare account is a public resource identifier, NOT a
@@ -249,6 +250,31 @@ export class MaintenanceLedger {
   constructor(state) { this.state = state; }
   async fetch(request) {
     const url = new URL(request.url);
+    // Separate target-serialized ledger identity for signer staging. No generic
+    // lock clearing or repeat execution; reconciliation is independently gated.
+    if (request.method==="POST" && url.pathname==="/pi-signer-stage-reserve") {
+      const body=await request.json().catch(()=>null);
+      if(!/^pisig-stage-[a-f0-9]{32}$/.test(body?.request_id||"") ||
+        !/^[a-f0-9]{64}$/.test(body?.review_sha256||"")) return json({error:"invalid"},400);
+      const accepted=await this.state.storage.transaction(async txn=>{
+        if(await txn.get("pi_signer_stage_reservation"))return false;
+        await txn.put("pi_signer_stage_reservation",{request_id:body.request_id,review_sha256:body.review_sha256});
+        return true;
+      });
+      return accepted?json({ok:true}):json({error:"held"},409);
+    }
+    if(request.method==="POST" && url.pathname==="/pi-signer-stage-terminal"){
+      const body=await request.json().catch(()=>null);
+      if(body?.schema!=="commandcenter.neutral.pi_signer_stage_receipt.v1"||
+        body.secret_material_included!==false||body.traffic_promoted!==false||
+        !["STAGED_PROVIDER_METADATA_VERIFIED_NOT_PROMOTED","INDETERMINATE_RECONCILE_NO_REPLAY","HELD_PREUPLOAD_NO_REPLAY"].includes(body.status))return json({error:"invalid"},400);
+      const accepted=await this.state.storage.transaction(async txn=>{
+        const prior=await txn.get("pi_signer_stage_reservation");
+        if(!prior||prior.request_id!==body.request_id||await txn.get("pi_signer_stage_terminal"))return false;
+        await txn.put("pi_signer_stage_terminal",body);return true;
+      });
+      return accepted?json({ok:true}):json({error:"held"},409);
+    }
     if (request.method !== "POST" || url.pathname !== "/consume") return json({error:"not_found"},404);
     const body = await request.json().catch(()=>null);
     const id = String(body?.maintenance_id || "");
@@ -420,6 +446,14 @@ export default class ReferenceReleaseMaintainer extends WorkerEntrypoint {
       throw new Error("pve7_authority_binding_unconfigured");
     }
     return this.env.MAINTENANCE_AUTHORITY.issuePve7ApprovedGrant();
+  }
+
+  // Private service-binding RPCs, never public HTTP or broker-token reuse.
+  async preparePiSignerDeployment(release) {
+    return preparePiSigner(this.env,release);
+  }
+  async stagePiSignerDeployment(wrapper) {
+    return stagePiSigner(this.env,wrapper);
   }
 
   async maintain(wrapper) {

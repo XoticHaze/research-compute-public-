@@ -92,6 +92,8 @@ jobs:
         run: node tests/reference_release_maintainer_runtime_interop.mjs
       - name: Qualify existing authority PVE7 exact single-release grant and P-256 interoperability
         run: node --test cloudflare/reference-maintenance-authority/test/pve7-grant.test.mjs
+      - name: Verify fixed Pi signer staging bridge and independent review contract
+        run: node --test cloudflare/reference-maintenance-authority/test/pi-signer-deploy-review.test.mjs
       - name: Source-only bundle existing neutral authority and maintainer via pinned Wrangler
         run: |
           set -euo pipefail

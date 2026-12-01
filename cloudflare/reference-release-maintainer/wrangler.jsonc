@@ -40,6 +40,8 @@
   },
   "vars": {
     "BROKER_PUBLIC_ORIGIN": "https://reference-release-broker-v1.shared-compute-neutral-authorization.workers.dev",
-    "PVE7_MAINTAINER_CALLER_ENABLED": "0"
+    "PVE7_MAINTAINER_CALLER_ENABLED": "0",
+    "PI_SIGNER_DEPLOY_BRIDGE_ENABLED": "0",
+    "PI_SIGNER_STAGE_ENABLED": "0"
   }
 }

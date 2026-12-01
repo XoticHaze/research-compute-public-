@@ -1,4 +1,5 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { verifyReview as verifyPiSignerReview } from "./pi-signer-deploy-review.mjs";
 import { buildOwnerApprovedPve7Grant, validatePve7SigningRequest,
          pve7Payload, validatePve7IssuedEnvelope,
          PVE7_ENVELOPE, PVE7_SIG_FORMAT } from "./pve7-grant.mjs";
@@ -439,6 +440,11 @@ export default class ReferenceMaintenanceAuthority extends WorkerEntrypoint {
     if (!response.ok) throw new Error("pve7_grant_not_admitted");
     const envelope = await response.json();
     return validatePve7IssuedEnvelope(envelope, approved);
+  }
+
+  // Private RPC; a separately enrolled independent reviewer must sign the exact stage.
+  async verifyPiSignerDeployReview(wrapper) {
+    return verifyPiSignerReview(this.env,wrapper);
   }
 
   async authorize(input) {
