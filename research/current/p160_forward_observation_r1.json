@@ -26,9 +26,9 @@
     "source_blob_sha": "89d8e4c004536310e588623203e8e23e8aac15d9",
     "source_ref": "c575e02aba939b283c0aa409d9bc21f000c0762c"
   },
-  "generated_at": "2026-11-01T09:27:52.527555+00:00",
-  "holding_month": "2026-11",
-  "market_data_asof": "2026-11-01",
+  "generated_at": "2026-12-01T19:39:44.096316+00:00",
+  "holding_month": "2026-12",
+  "market_data_asof": "2026-12-01",
   "paper_action": {
     "matched_control_weights": {
       "DBC": 0.1,
@@ -48,10 +48,10 @@
     "portfolio_authority": false,
     "status": "PROSPECTIVE_COHORT_READY",
     "target_weights": {
-      "DBC": 0.25,
-      "IGV": 0.16666666666666666,
       "KRE": 0.16666666666666666,
       "SPY": 0.25,
+      "TLT": 0.25,
+      "XBI": 0.16666666666666666,
       "XRT": 0.16666666666666666
     }
   },
@@ -60,117 +60,117 @@
   "scientific_forward_credit": true,
   "signal": {
     "p46_cross_asset_top2": [
-      "DBC",
-      "SPY"
+      "SPY",
+      "TLT"
     ],
     "p46_factor_percentiles": {
       "DBC": {
-        "drawdown_126d": 1.0,
+        "drawdown_126d": 0.4,
         "inverse_vol_126d": 0.6,
         "momentum_6m": 1.0,
-        "trend_200d": 1.0
+        "trend_200d": 0.6
       },
       "GLD": {
         "drawdown_126d": 0.2,
-        "inverse_vol_126d": 0.2,
+        "inverse_vol_126d": 0.4,
         "momentum_6m": 0.2,
         "trend_200d": 0.2
       },
       "QQQ": {
-        "drawdown_126d": 0.4,
-        "inverse_vol_126d": 0.4,
-        "momentum_6m": 0.6,
-        "trend_200d": 0.6
+        "drawdown_126d": 0.6,
+        "inverse_vol_126d": 0.2,
+        "momentum_6m": 0.4,
+        "trend_200d": 0.4
       },
       "SPY": {
         "drawdown_126d": 0.8,
         "inverse_vol_126d": 0.8,
         "momentum_6m": 0.8,
-        "trend_200d": 0.8
+        "trend_200d": 1.0
       },
       "TLT": {
-        "drawdown_126d": 0.6,
+        "drawdown_126d": 1.0,
         "inverse_vol_126d": 1.0,
-        "momentum_6m": 0.4,
-        "trend_200d": 0.4
+        "momentum_6m": 0.6,
+        "trend_200d": 0.8
       }
     },
     "p46_scores": {
-      "DBC": 0.9,
-      "GLD": 0.2,
-      "QQQ": 0.5,
-      "SPY": 0.8,
-      "TLT": 0.6
+      "DBC": 0.65,
+      "GLD": 0.25,
+      "QQQ": 0.4,
+      "SPY": 0.85,
+      "TLT": 0.85
     },
     "p47_factor_percentiles": {
       "IGV": {
-        "drawdown_126d": 0.75,
-        "inverse_vol_126d": 0.25,
-        "momentum_6m": 1.0,
-        "trend_200d": 1.0
+        "drawdown_126d": 0.375,
+        "inverse_vol_126d": 0.5,
+        "momentum_6m": 0.5,
+        "trend_200d": 0.75
       },
       "ITA": {
         "drawdown_126d": 0.25,
         "inverse_vol_126d": 0.625,
-        "momentum_6m": 0.125,
-        "trend_200d": 0.125
-      },
-      "ITB": {
-        "drawdown_126d": 0.375,
-        "inverse_vol_126d": 0.375,
         "momentum_6m": 0.25,
         "trend_200d": 0.25
       },
-      "IWM": {
-        "drawdown_126d": 0.5,
-        "inverse_vol_126d": 1.0,
-        "momentum_6m": 0.375,
-        "trend_200d": 0.5
-      },
-      "KRE": {
-        "drawdown_126d": 0.875,
-        "inverse_vol_126d": 0.875,
+      "ITB": {
+        "drawdown_126d": 0.75,
+        "inverse_vol_126d": 0.375,
         "momentum_6m": 0.75,
         "trend_200d": 0.625
+      },
+      "IWM": {
+        "drawdown_126d": 0.625,
+        "inverse_vol_126d": 0.875,
+        "momentum_6m": 0.375,
+        "trend_200d": 0.375
+      },
+      "KRE": {
+        "drawdown_126d": 0.5,
+        "inverse_vol_126d": 1.0,
+        "momentum_6m": 0.625,
+        "trend_200d": 0.5
       },
       "SMH": {
         "drawdown_126d": 0.125,
         "inverse_vol_126d": 0.125,
-        "momentum_6m": 0.5,
-        "trend_200d": 0.375
+        "momentum_6m": 0.125,
+        "trend_200d": 0.125
       },
       "XBI": {
-        "drawdown_126d": 0.625,
-        "inverse_vol_126d": 0.5,
-        "momentum_6m": 0.875,
-        "trend_200d": 0.875
+        "drawdown_126d": 0.875,
+        "inverse_vol_126d": 0.25,
+        "momentum_6m": 1.0,
+        "trend_200d": 1.0
       },
       "XRT": {
         "drawdown_126d": 1.0,
         "inverse_vol_126d": 0.75,
-        "momentum_6m": 0.625,
-        "trend_200d": 0.75
+        "momentum_6m": 0.875,
+        "trend_200d": 0.875
       }
     },
     "p47_industry_top3": [
-      "KRE",
       "XRT",
-      "IGV"
+      "XBI",
+      "KRE"
     ],
     "p47_scores": {
-      "IGV": 0.75,
-      "ITA": 0.28125,
-      "ITB": 0.3125,
-      "IWM": 0.59375,
-      "KRE": 0.78125,
-      "SMH": 0.28125,
-      "XBI": 0.71875,
-      "XRT": 0.78125
+      "IGV": 0.53125,
+      "ITA": 0.34375,
+      "ITB": 0.625,
+      "IWM": 0.5625,
+      "KRE": 0.65625,
+      "SMH": 0.125,
+      "XBI": 0.78125,
+      "XRT": 0.875
     }
   },
-  "signal_month_end": "2026-10-31",
+  "signal_month_end": "2026-11-30",
   "source": {
-    "panel_sha256": "9c891c1ea8ad4a132dff6262fc74fb71bbaefeeaa84abbffa8aa6577e92c5d27",
+    "panel_sha256": "7cb941c98f2226c05e0b85b7b6b77dedb0c29652ca92ed69fa01d87527b39f8b",
     "provider": "Yahoo Finance via yfinance; research-only public data",
     "universe": [
       "SPY",
