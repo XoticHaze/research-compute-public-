@@ -373,7 +373,9 @@ const pveGrantUrl='data:text/javascript;base64,'+
 const authCode=authSource.replace(
   'import { WorkerEntrypoint } from "cloudflare:workers";','class WorkerEntrypoint {}'
 ).replace('from "./pve7-grant.mjs"',
-  'from "'+pveGrantUrl+'"');
+  'from "'+pveGrantUrl+'"')
+  .replace('"./pi-signer-deploy-review.mjs"',JSON.stringify(new URL(
+    '../cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review.mjs',import.meta.url).href));
 assert.ok(!authCode.includes('from "./pve7-grant.mjs"'),
   'sibling PVE module must be resolved for in-memory CI loading');
 const authModule=await import('data:text/javascript;base64,'+
