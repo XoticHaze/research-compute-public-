@@ -22,6 +22,11 @@
     {
       "binding": "MAINTENANCE_AUTHORITY",
       "service": "reference-maintenance-authority-v1"
+    },
+    {
+      "binding": "PI_SIGNER_RELEASE_READBACK",
+      "service": "research-compute-public",
+      "entrypoint": "PiSignerMaintenanceReadback"
     }
   ],
   "durable_objects": {
@@ -42,6 +47,7 @@
     "BROKER_PUBLIC_ORIGIN": "https://reference-release-broker-v1.shared-compute-neutral-authorization.workers.dev",
     "PVE7_MAINTAINER_CALLER_ENABLED": "0",
     "PI_SIGNER_DEPLOY_BRIDGE_ENABLED": "0",
-    "PI_SIGNER_STAGE_ENABLED": "0"
+    "PI_SIGNER_STAGE_ENABLED": "0",
+    "PI_SIGNER_PROMOTE_ENABLED": "0"
   }
 }

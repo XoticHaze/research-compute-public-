@@ -9,8 +9,8 @@ const known=new Set(["PI_OWNER_APPROVER","PI_OWNER_ACCESS_AUD","PI_OWNER_SIGNER_
   "PI_OWNER_SIGNER_ENABLED","PI_OWNER_FIRST_ISSUE_ENABLED","PI_OWNER_FIRST_ENROLL_ENABLED",
   "PI_OWNER_NORMAL_RELEASE_ENABLED","PI_OWNER_BOT_REJOIN_ENABLED","PI_OWNER_SCHEDULED_ROOT_ENABLED",
   "PI_OWNER_SCHEDULED_ROOT_PERMIT","PI_OWNER_HISTORY_STORAGE_ENABLED",
-  "PI_OWNER_ISSUER_OWNER_ENROLL_ENABLED","PI_OWNER_INDEPENDENT_ISSUER_SPKI_B64",
-  "PI_OWNER_INDEPENDENT_ISSUER_SPKI_SHA256"]);
+  "PI_OWNER_ISSUER_OWNER_ENROLL_ENABLED","PI_OWNER_RELEASE_ISSUER_SPKI_B64",
+  "PI_OWNER_RELEASE_ISSUER_SHA256"]);
 function need(ok,code){if(!ok)throw Error(code);}
 async function credential(env){
   need(env?.PI_SIGNER_DEPLOY_BRIDGE_ENABLED==="1","pi_signer_bridge_disabled");
@@ -70,15 +70,17 @@ async function versionResources(token,version){
   need(/^[a-f0-9]{64}$/.test(res.script.etag||""),"pi_signer_script_etag_unknown");
   return {bindings:bindingMetadata(res),runtime:Object.fromEntries(["compatibility_date","compatibility_flags","exports","usage_model","limits"].filter(k=>runtime[k]!==undefined&&runtime[k]!==null).map(k=>[k,runtime[k]])),etag:res.script.etag,handlers:res.script.handlers||[]};
 }
-async function snapshot(token){
+async function snapshot(token,staged=null){
   const a=await active(token);
   const l=await latest(token);
-  need(a.version===l,"pi_signer_latest_not_active");
+  need(l===(staged||a.version),"pi_signer_latest_not_active");
   const v=await versionResources(token,a.version);
   const i=await api(token,PREFIX+"/subdomain");
   const s=await api(token,PREFIX+"/schedules");
   need(i.enabled===true&&i.previews_enabled===false&&Array.isArray(s.schedules),"pi_signer_ingress_or_schedule_unverified");
-  const config={active:a,latest:l,bindings:v.bindings,runtime:v.runtime,etag:v.etag,
+  // Reconstruct the exact pre-stage snapshot: promotion separately verifies
+  // that the actual latest is the independently approved staged version.
+  const config={active:a,latest:a.version,bindings:v.bindings,runtime:v.runtime,etag:v.etag,
     ingress:{enabled:i.enabled,previews_enabled:i.previews_enabled},schedules:s.schedules};
   return {config,digest:await sha256(canonical(config))};
 }
@@ -110,6 +112,7 @@ export async function stagePiSigner(env,wrapper){
   need(typeof env.MAINTENANCE_AUTHORITY?.verifyPiSignerDeployReview==="function","pi_signer_review_rpc_missing");
   const claims=await env.MAINTENANCE_AUTHORITY.verifyPiSignerDeployReview(wrapper);
   await validateReview(claims);
+  need(claims.action==="stage","pi_signer_review_action_mismatch");
   const token=await credential(env);
   const modules=await fetchRelease(claims.release);
   const s=await snapshot(token);
@@ -160,4 +163,139 @@ export async function stagePiSigner(env,wrapper){
     need(stored.ok,"pi_signer_terminal_store_failed");
     return receipt;
   }
+}
+
+const EXPECTED_ROOT="968ed0bea3d3d3b8d55081e1b7050a2ba5b1bb2c91fa7bc86c9abd5ed0ba1c4e";
+const IDENTITY_FLAGS=["initialized","enrolled","root_public_key_matches_enrolled_pin","queue_configured",
+  "isolated_cloudflare_signer_enabled","first_issue_enabled","root_enroll_enabled","normal_release_enabled",
+  "bot_rejoin_enabled","scheduled_root_enabled","history_storage_enabled","independent_release_issuer_configured",
+  "issuer_owner_enrollment_enabled","bootstrap_permit_configured","public_ingress_authorized",
+  "root_authority_granted","secret_material_included"];
+async function signerIdentity(env){
+  need(typeof env.PI_SIGNER_RELEASE_READBACK?.inspect==="function","pi_signer_private_readback_binding_missing");
+  const s=await env.PI_SIGNER_RELEASE_READBACK.inspect();
+  need(s?.schema==="commandcenter.neutral.pi_signer_runtime_identity.v1"
+    &&Object.keys(s).length===IDENTITY_FLAGS.length+2
+    &&IDENTITY_FLAGS.every(k=>typeof s[k]==="boolean")
+    &&s.public_key_sha256===EXPECTED_ROOT
+    &&s.initialized&&s.enrolled&&s.root_public_key_matches_enrolled_pin&&s.queue_configured
+    &&s.isolated_cloudflare_signer_enabled&&!s.first_issue_enabled&&!s.root_enroll_enabled
+    &&!s.bootstrap_permit_configured&&!s.public_ingress_authorized&&!s.root_authority_granted
+    &&!s.secret_material_included,"pi_signer_runtime_identity_unverified");
+  return s;
+}
+async function anonymousDenial(){
+  const results=[];
+  const origin="https://research-compute-public.shared-compute-neutral-authorization.workers.dev";
+  for(const path of ["/","/api/status"]){
+    const r=await fetch(origin+path,{method:"GET",redirect:"manual",headers:{"cache-control":"no-cache"}});
+    const redirect=[301,302,303,307,308].includes(r.status)
+      &&/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com\/cdn-cgi\/access\/login(?:[/?]|$)/i.test(r.headers.get("location")||"");
+    need(redirect||[401,403].includes(r.status),"pi_signer_anonymous_ingress_unverified");
+    results.push(redirect?"ACCESS_LOGIN_REDIRECT":"ANONYMOUS_DENIED");
+  }
+  return results;
+}
+async function deployExact(token,versionId,requestId){
+  need(UUID.test(versionId)&&/^pisig-promote-[a-f0-9]{32}$/.test(requestId),"pi_signer_deploy_scope_rejected");
+  const r=await fetch("https://api.cloudflare.com/client/v4/accounts/"+ACCOUNT+PREFIX+"/deployments",{
+    method:"POST",redirect:"error",headers:{authorization:"Bearer "+token,accept:"application/json","content-type":"application/json"},
+    body:JSON.stringify({strategy:"percentage",versions:[{version_id:versionId,percentage:100}],
+      annotations:{"workers/message":requestId}})});
+  need(r.ok,"pi_signer_promotion_http_"+r.status);
+  const j=await r.json();
+  need(j?.success===true&&UUID.test(j.result?.id||""),"pi_signer_promotion_response_unverified");
+  return j.result.id;
+}
+async function verifyStaged(token,stage,before){
+  const v=await versionResources(token,stage.staged_version);
+  need(v.etag===stage.staged_script_etag&&canonical(v.bindings)===canonical(before.config.bindings)
+    &&canonical(v.runtime)===canonical(before.config.runtime)
+    &&Array.isArray(v.handlers)&&v.handlers.includes("scheduled"),"pi_signer_staged_version_drift");
+  return v;
+}
+async function verifyAfter(env,token,version,etag,before,identity,denial,expectedDeployment=null){
+  const a=await active(token);
+  need(a.version===version&&(!expectedDeployment||a.deployment===expectedDeployment),"pi_signer_active_version_drift");
+  const v=await versionResources(token,version);
+  const i=await api(token,PREFIX+"/subdomain"),s=await api(token,PREFIX+"/schedules");
+  need(v.etag===etag&&canonical(v.bindings)===canonical(before.config.bindings)
+    &&canonical(v.runtime)===canonical(before.config.runtime)
+    &&i.enabled===before.config.ingress.enabled&&i.previews_enabled===false
+    &&canonical(s.schedules)===canonical(before.config.schedules),"pi_signer_postdeploy_configuration_drift");
+  need(canonical(await signerIdentity(env))===canonical(identity),"pi_signer_postdeploy_identity_drift");
+  need(canonical(await anonymousDenial())===canonical(denial),"pi_signer_postdeploy_ingress_drift");
+  return a;
+}
+export async function promotePiSigner(env,wrapper){
+  need(env?.PI_SIGNER_PROMOTE_ENABLED==="1","pi_signer_promote_disabled");
+  need(typeof env.MAINTENANCE_AUTHORITY?.verifyPiSignerDeployReview==="function","pi_signer_review_rpc_missing");
+  const claims=await env.MAINTENANCE_AUTHORITY.verifyPiSignerDeployReview(wrapper);
+  await validateReview(claims);
+  need(claims.action==="promote","pi_signer_review_action_mismatch");
+  need(env.MAINTENANCE_LEDGER,"pi_signer_ledger_missing");
+  const ledger=env.MAINTENANCE_LEDGER.get(env.MAINTENANCE_LEDGER.idFromName("pi-signer-stage-v1"));
+  const prior=await ledger.fetch("https://maintenance-ledger/pi-signer-stage-receipt?request_id="+claims.stage_request_id);
+  need(prior.ok,"pi_signer_stage_receipt_missing");
+  const stage=(await prior.json()).receipt;
+  need(stage?.status==="STAGED_PROVIDER_METADATA_VERIFIED_NOT_PROMOTED"
+    &&stage.request_id===claims.stage_request_id
+    &&stage.source_sha===claims.release.source_sha&&stage.package_sha256===claims.release.package_sha256
+    &&stage.previous_version===claims.expected_active_version&&stage.staged_version===claims.staged_version
+    &&stage.snapshot_sha256===claims.expected_snapshot_sha256
+    &&await sha256(canonical(stage))===claims.stage_receipt_sha256,"pi_signer_stage_receipt_binding_mismatch");
+  // No provider mutation or approval consumption before proving the
+  // independently admitted incumbent private readback is actually reachable.
+  const identity=await signerIdentity(env);
+  const denial=await anonymousDenial();
+  const token=await credential(env);
+  await fetchRelease(claims.release);
+  const before=await snapshot(token,stage.staged_version);
+  need(before.config.active.version===claims.expected_active_version&&before.digest===claims.expected_snapshot_sha256,
+    "pi_signer_predecessor_drift");
+  await verifyStaged(token,stage,before);
+  const reserve=await ledger.fetch("https://maintenance-ledger/pi-signer-promote-reserve",{method:"POST",headers:{"content-type":"application/json"},
+    body:JSON.stringify({request_id:claims.request_id,stage_request_id:stage.request_id,
+      stage_receipt_sha256:claims.stage_receipt_sha256,review_sha256:await sha256(canonical(claims))})});
+  need(reserve.ok,"pi_signer_promotion_ledger_held");
+  let attempted=false,promotionId=null,observed=null,verified=false,rollback=false;
+  let status="HELD_PREPROMOTION_NO_REPLAY";
+  try{
+    await validateReview(claims);
+    const fresh=await snapshot(token,stage.staged_version);
+    need(fresh.digest===before.digest,"pi_signer_prepromotion_drift");
+    await verifyStaged(token,stage,before);
+    need(canonical(await signerIdentity(env))===canonical(identity),"pi_signer_prepromotion_identity_drift");
+    attempted=true;
+    promotionId=await deployExact(token,stage.staged_version,claims.request_id);
+    observed=await verifyAfter(env,token,stage.staged_version,stage.staged_script_etag,before,identity,denial,promotionId);
+    need(await latest(token)===stage.staged_version,"pi_signer_postpromotion_latest_drift");
+    verified=true;status="PROMOTED_PROVIDER_AND_PRIVATE_IDENTITY_VERIFIED";
+  }catch{
+    if(attempted){
+      status="INDETERMINATE_RECONCILE_NO_REPLAY";
+      try{
+        const current=await active(token);
+        // Never overwrite a foreign active version or known foreign deployment.
+        if(current.version===stage.staged_version&&(!promotionId||current.deployment===promotionId)){
+          const rollbackId=await deployExact(token,stage.previous_version,claims.request_id);
+          observed=await verifyAfter(env,token,stage.previous_version,before.config.etag,before,identity,denial,rollbackId);
+          rollback=true;status="ROLLED_BACK_VERIFIED_RECONCILIATION_HELD";
+        }else if(current.version===stage.previous_version){
+          observed=await verifyAfter(env,token,stage.previous_version,before.config.etag,before,identity,denial);
+          status="PREDECESSOR_VERIFIED_RECONCILIATION_HELD";
+        }
+      }catch{/* Keep durable target reservation held; no blind replay. */}
+    }
+  }
+  const receipt={schema:"commandcenter.neutral.pi_signer_promotion_receipt.v1",request_id:claims.request_id,
+    stage_request_id:stage.request_id,source_sha:claims.release.source_sha,package_sha256:claims.release.package_sha256,
+    previous_version:stage.previous_version,staged_version:stage.staged_version,active_version:observed?.version||null,
+    deployment_id:observed?.deployment||null,status,mutation_attempted:attempted,traffic_promoted:verified,
+    provider_private_identity_verified:verified,anonymous_denial_verified:verified,
+    rollback_performed:rollback,owner_browser_positive_verified:false,
+    root_authority_granted:false,secret_material_included:false};
+  const stored=await ledger.fetch("https://maintenance-ledger/pi-signer-promote-terminal",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(receipt)});
+  need(stored.ok,"pi_signer_promotion_terminal_store_failed");
+  return receipt;
 }

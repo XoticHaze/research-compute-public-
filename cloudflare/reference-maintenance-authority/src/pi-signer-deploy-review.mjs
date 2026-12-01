@@ -39,12 +39,17 @@ export function validateRelease(input) {
   return input;
 }
 export async function validateReview(claims,now=Math.floor(Date.now()/1000)) {
-  exactFields(claims,["schema","request_id","action","account_id","target_worker",
-    "release","expected_active_version","expected_snapshot_sha256","not_before","expires_at"]);
+  const base=["schema","request_id","action","account_id","target_worker",
+    "release","expected_active_version","expected_snapshot_sha256","not_before","expires_at"];
+  if(!["stage","promote"].includes(claims?.action))throw Error("pi_signer_review_scope_rejected");
+  exactFields(claims,claims.action==="promote"?[...base,"stage_request_id","staged_version","stage_receipt_sha256"]:base);
   if(claims.schema!==SCHEMA || claims.account_id!==ACCOUNT || claims.target_worker!==TARGET
-    || claims.action!=="stage" || !/^pisig-stage-[a-f0-9]{32}$/.test(claims.request_id)
+    || !new RegExp("^pisig-"+claims.action+"-[a-f0-9]{32}$").test(claims.request_id)
     || !version.test(claims.expected_active_version)||!hex.test(claims.expected_snapshot_sha256))
     throw Error("pi_signer_review_scope_rejected");
+  if(claims.action==="promote"&&(!/^pisig-stage-[a-f0-9]{32}$/.test(claims.stage_request_id)
+    || !version.test(claims.staged_version)||claims.staged_version===claims.expected_active_version
+    || !hex.test(claims.stage_receipt_sha256)))throw Error("pi_signer_promotion_binding_rejected");
   if(!Number.isSafeInteger(claims.not_before)||!Number.isSafeInteger(claims.expires_at)
     || claims.not_before>now || claims.expires_at<=now
     || claims.expires_at-claims.not_before>1800)
