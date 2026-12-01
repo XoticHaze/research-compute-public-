@@ -383,7 +383,10 @@ test("changed private identity after promotion restores exact predecessor and re
     assert.deepEqual(stats().promotions,[a.receipt.staged_version,a.receipt.previous_version]);
     assert.equal(await storage.get("pi_signer_stage_reservation"),a.claims.request_id);
     await assert.rejects(preparePiSigner(env,releases.c),/latest_not_active/);
-    await assert.rejects(promotePiSigner(env,w),/promotion_ledger_held/);
+    // Rollback creates a different deployment ID, so the exact predecessor
+    // snapshot also rejects the old review before the already-held ledger.
+    await assert.rejects(promotePiSigner(env,w),/predecessor_drift|promotion_ledger_held/);
+    assert.equal(await storage.get("pi_signer_promote_reservation"),w.claims.request_id);
     assert.equal(stats().promotions.length,2);
   },{badAfter:true});
 });
@@ -409,7 +412,7 @@ test("foreign active version after promotion is never overwritten by rollback",a
 });
 test("completed promotion queue receipt recovers after expiry from independent durable ledger",async()=>{
   const stage=await sample(),claims={...stage,action:"promote",request_id:"pisig-promote-"+"d".repeat(32),
-    stage_request_id:stage.request_id,staged_version,stage_receipt_sha256:"f".repeat(64)};
+    stage_request_id:stage.request_id,staged_version:stagedVersion,stage_receipt_sha256:"f".repeat(64)};
   const proposal={schema:"commandcenter.neutral.pi_signer_deployment_proposal.v1",action:"promote",request_id:claims.request_id,
     review:{claims,reviewer_spki_sha256:"a".repeat(64),signature_b64:"expired-fixture"}};
   const receipt={request_id:claims.request_id,secret_material_included:false,root_authority_granted:false,status:"PROMOTED_PROVIDER_AND_PRIVATE_IDENTITY_VERIFIED"};
