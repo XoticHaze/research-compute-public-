@@ -458,3 +458,56 @@ test("existing independent issuer key can issue a separately admitted exact depl
   await assert.rejects(issueReviewedDeployment({claims,review:{...review,expires_at:now+20},admission,key},now),/review_expired/);
   await assert.rejects(issueReviewedDeployment({claims,review,admission:{...admission,reviewer_spki_sha256:"b".repeat(64)},key},now),/identity_mismatch/);
 });
+
+import {NATIVE_INTENT_SCHEMA,NATIVE_REVIEW_SCHEMA,issueNativeReview,verifyNativeReview} from "../src/pi-signer-deploy-review.mjs";
+async function nativeFixture(claims=undefined){
+  claims=claims??await sample();
+  const key=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
+  const raw=new Uint8Array(await crypto.subtle.exportKey("raw",key.publicKey));
+  const id="sha256:"+await sha256(raw);
+  const map=new Map(),storage={get:async k=>map.get(k),put:async(k,v)=>map.set(k,v)};
+  storage.transaction=async fn=>fn(storage);
+  const env={PI_SIGNER_DEPLOY_REVIEW_ENABLED:"1",PI_SIGNER_NATIVE_REVIEW_ENABLED:"1",
+    PI_SIGNER_NATIVE_REVIEW_KEY_ID:id,PI_SIGNER_NATIVE_STAGE_CLAIMS_SHA256:await sha256(canonical(claims)),
+    PI_SIGNER_NATIVE_PROMOTE_CLAIMS_SHA256:""};
+  const intent={schema:NATIVE_INTENT_SCHEMA,claims};
+  return {env,intent,id,key,storage,map};
+}
+test("native Cloudflare authority signs exact owner-pinned claims, commits once, and verifies with enrolled existing P-256 key",async()=>{
+  const f=await nativeFixture();
+  const issue=()=>issueNativeReview(f.env,f.intent,f.id,f.key.privateKey,f.storage,now);
+  const w=await issue();
+  assert.equal(w.schema,NATIVE_REVIEW_SCHEMA);
+  assert.deepEqual(await issue(),w);
+  assert.equal(f.map.size,1);
+  assert.deepEqual(await verifyNativeReview(f.env,w,f.id,f.key.publicKey,f.storage,now),f.intent.claims);
+  await assert.rejects(verifyNativeReview(f.env,{...w,signature_b64:"AAAA"},f.id,f.key.publicKey,f.storage,now),/not_committed/);
+  await assert.rejects(verifyNativeReview(f.env,w,f.id,f.key.publicKey,{get:async()=>null},now),/not_committed/);
+});
+test("native exact pin cannot be supplied by Git, used while disabled, or reused for expired, altered, or wrong-key claims",async()=>{
+  const f=await nativeFixture();
+  const issue=(env,intent=f.intent,id=f.id,t=now)=>issueNativeReview(env,intent,id,f.key.privateKey,f.storage,t);
+  await assert.rejects(issue({...f.env,PI_SIGNER_NATIVE_REVIEW_ENABLED:"0"}),/disabled/);
+  await assert.rejects(issue({...f.env,PI_SIGNER_DEPLOY_REVIEW_ENABLED:"0"}),/disabled/);
+  await assert.rejects(issue({...f.env,PI_SIGNER_NATIVE_STAGE_CLAIMS_SHA256:""}),/exact_owner_pin/);
+  await assert.rejects(issue(f.env,{...f.intent,owner_approved:true}),/fields_rejected/);
+  await assert.rejects(issue(f.env,{...f.intent,claims:{...f.intent.claims,expected_snapshot_sha256:"d".repeat(64)}}),/exact_owner_pin/);
+  await assert.rejects(issue(f.env,f.intent,"sha256:"+"f".repeat(64)),/key_not_enrolled/);
+  await assert.rejects(issue(f.env,f.intent,f.id,f.intent.claims.expires_at),/expired/);
+  assert.equal(f.map.size,0);
+});
+test("native stage pin never grants promotion; exact promotion pin independently required; pin change and same-ID drift denied",async()=>{
+  const f=await nativeFixture(),c=f.intent.claims;
+  const stage=await issueNativeReview(f.env,f.intent,f.id,f.key.privateKey,f.storage,now);
+  const promote={...c,request_id:"pisig-promote-"+"2".repeat(32),action:"promote",
+    stage_request_id:c.request_id,staged_version:"22222222-2222-2222-2222-222222222222",stage_receipt_sha256:"e".repeat(64)};
+  const intent={schema:NATIVE_INTENT_SCHEMA,claims:promote};
+  await assert.rejects(issueNativeReview(f.env,intent,f.id,f.key.privateKey,f.storage,now),/exact_owner_pin/);
+  const nextEnv={...f.env,PI_SIGNER_NATIVE_PROMOTE_CLAIMS_SHA256:await sha256(canonical(promote))};
+  const w=await issueNativeReview(nextEnv,intent,f.id,f.key.privateKey,f.storage,now);
+  assert.deepEqual(await verifyNativeReview(nextEnv,w,f.id,f.key.publicKey,f.storage,now),promote);
+  const changed={...c,expected_snapshot_sha256:"f".repeat(64)};
+  const changedEnv={...f.env,PI_SIGNER_NATIVE_STAGE_CLAIMS_SHA256:await sha256(canonical(changed))};
+  await assert.rejects(issueNativeReview(changedEnv,{schema:NATIVE_INTENT_SCHEMA,claims:changed},f.id,f.key.privateKey,f.storage,now),/replay_drift/);
+  await assert.rejects(verifyNativeReview(changedEnv,stage,f.id,f.key.publicKey,f.storage,now),/exact_owner_pin/);
+});

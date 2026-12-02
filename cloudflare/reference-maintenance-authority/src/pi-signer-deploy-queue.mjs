@@ -1,6 +1,6 @@
 // Fixed private Git proposal and receipt transport, not an approval source.
 // The existing authority cron consumes only explicit stage review envelopes.
-import {canonical,sha256,exactFields,validateRelease,verifyReview} from "./pi-signer-deploy-review.mjs";
+import {canonical,sha256,exactFields,validateRelease,verifyReview,NATIVE_INTENT_SCHEMA,NATIVE_REVIEW_SCHEMA} from "./pi-signer-deploy-review.mjs";
 const REPO="https://api.github.com/repos/XoticHaze/CommandCenter-gate-control/contents/";
 const PROPOSAL="pi-node/signer-deployment-proposal.json";
 const OUT="pi-node/signer-deployment-results/";
@@ -30,7 +30,7 @@ async function api(token,path,ref,doc){
   need(raw.length<=16384,"pi_signer_bridge_queue_body_too_large");
   return {sha:j.sha,doc:JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(raw))};
 }
-export async function pollPiSignerDeploymentQueue(env){
+export async function pollPiSignerDeploymentQueue(env,issueNative=null){
   if(env?.PI_SIGNER_BRIDGE_QUEUE_ENABLED!=="1")return {status:"DISABLED"};
   need(typeof env.PI_SIGNER_BRIDGE_QUEUE_TOKEN?.get==="function","pi_signer_bridge_queue_binding_missing");
   const token=await env.PI_SIGNER_BRIDGE_QUEUE_TOKEN.get();
@@ -65,9 +65,17 @@ export async function pollPiSignerDeploymentQueue(env){
     // Only the independently stored maintainer terminal is authoritative.
     let durable=await m[read](p.request_id);
     if(!durable){
-      await verifyReview(env,p.review);
       need(!(await api(token,path,"pi-node-outbox")),"pi_signer_bridge_unbacked_git_receipt");
-      await m[dispatch](p.review);
+      let reviewed=p.review;
+      if(p.review?.schema===NATIVE_INTENT_SCHEMA){
+        need(typeof issueNative==="function","pi_signer_native_review_rpc_missing");
+        reviewed=await issueNative(p.review);
+        need(reviewed?.schema===NATIVE_REVIEW_SCHEMA&&canonical(reviewed.claims)===canonical(claims),
+             "pi_signer_native_review_binding_mismatch");
+      }else{
+        await verifyReview(env,p.review);
+      }
+      await m[dispatch](reviewed);
       durable=await m[read](p.request_id);
     }
     need(durable?.review_sha256===reviewHash&&durable.receipt?.request_id===p.request_id,"pi_signer_bridge_terminal_binding_mismatch");

@@ -78,3 +78,59 @@ export async function verifyReview(env,wrapper,now=Math.floor(Date.now()/1000)) 
     throw Error("pi_signer_review_signature_rejected");
   return claims;
 }
+
+// Native alternative: an independently administered Cloudflare configuration
+// pins the exact canonical claims for each operation. Git intent is NOT approval.
+// Reuse the existing private AuthorityState key only after explicit purpose
+// activation and exact key enrollment. No reviewer host or new signing key.
+export const NATIVE_INTENT_SCHEMA="commandcenter.neutral.pi_signer_native_review_intent.v1";
+export const NATIVE_REVIEW_SCHEMA="commandcenter.neutral.pi_signer_native_deployment_review.v1";
+function nativePayload(claims) {
+  return enc.encode(NATIVE_REVIEW_SCHEMA+"\0"+canonical(claims)+"\n");
+}
+function nativeSlot(claims) {return "pi_signer_native_review:"+claims.request_id;}
+export async function validateNativeIntent(env,intent,now=Math.floor(Date.now()/1000)) {
+  if(env?.PI_SIGNER_DEPLOY_REVIEW_ENABLED!=="1"||env?.PI_SIGNER_NATIVE_REVIEW_ENABLED!=="1")
+    throw Error("pi_signer_native_review_disabled");
+  exactFields(intent,["schema","claims"]);
+  if(intent.schema!==NATIVE_INTENT_SCHEMA)throw Error("pi_signer_native_intent_rejected");
+  const claims=await validateReview(intent.claims,now);
+  const pin=claims.action==="stage"?env.PI_SIGNER_NATIVE_STAGE_CLAIMS_SHA256:env.PI_SIGNER_NATIVE_PROMOTE_CLAIMS_SHA256;
+  if(!hex.test(pin||"")||await sha256(canonical(claims))!==pin)
+    throw Error("pi_signer_native_exact_owner_pin_required");
+  if(!/^sha256:[a-f0-9]{64}$/.test(env.PI_SIGNER_NATIVE_REVIEW_KEY_ID||""))
+    throw Error("pi_signer_native_key_not_enrolled");
+  return claims;
+}
+export async function issueNativeReview(env,intent,keyId,privateKey,storage,now=Math.floor(Date.now()/1000)) {
+  const claims=await validateNativeIntent(env,intent,now);
+  if(keyId!==env.PI_SIGNER_NATIVE_REVIEW_KEY_ID)
+    throw Error("pi_signer_native_key_not_enrolled");
+  const digest=await sha256(canonical(claims));
+  const sig=new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},privateKey,nativePayload(claims)));
+  if(sig.length!==64)throw Error("pi_signer_native_signature_shape");
+  const envelope={schema:NATIVE_REVIEW_SCHEMA,claims,signer_key_id:keyId,signature_b64:btoa(String.fromCharCode(...sig))};
+  return storage.transaction(async txn=>{
+    const prior=await txn.get(nativeSlot(claims));
+    if(prior){
+      if(prior.claims_sha256!==digest||prior.envelope?.signer_key_id!==keyId)
+        throw Error("pi_signer_native_review_replay_drift");
+      return prior.envelope;
+    }
+    await txn.put(nativeSlot(claims),{claims_sha256:digest,envelope});
+    return envelope;
+  });
+}
+export async function verifyNativeReview(env,envelope,keyId,publicKey,storage,now=Math.floor(Date.now()/1000)) {
+  exactFields(envelope,["schema","claims","signer_key_id","signature_b64"]);
+  if(envelope.schema!==NATIVE_REVIEW_SCHEMA||envelope.signer_key_id!==keyId||keyId!==env.PI_SIGNER_NATIVE_REVIEW_KEY_ID)
+    throw Error("pi_signer_native_key_not_enrolled");
+  const claims=await validateNativeIntent(env,{schema:NATIVE_INTENT_SCHEMA,claims:envelope.claims},now);
+  const prior=await storage.get(nativeSlot(claims));
+  if(prior?.claims_sha256!==await sha256(canonical(claims))||canonical(prior?.envelope)!==canonical(envelope))
+    throw Error("pi_signer_native_review_not_committed");
+  const sig=decode(envelope.signature_b64,128);
+  if(sig.length!==64||!await crypto.subtle.verify({name:"ECDSA",hash:"SHA-256"},publicKey,sig,nativePayload(claims)))
+    throw Error("pi_signer_native_signature_rejected");
+  return claims;
+}

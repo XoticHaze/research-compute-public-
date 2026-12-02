@@ -20,3 +20,32 @@ The fixed `pi-signer-deploy-review-command.mjs` source is a separate purpose ada
 Independently authenticate neutral provider owner once. Review/approve and install source of existing signer (including private readback entrypoint) and existing authority/maintainer pair; preserve all existing DO namespaces, keys, Access, cron and queue bindings. Old signer does not have the private readback; never bypass the incumbent identity guard just to bootstrap. Prefer recovered already admitted provider route; owner-authenticated direct exact deploy is fallback for initial readback installation only. Explicitly enroll exact signer-specific Editor and fixed private queue custody, verify independent deployment review producer/key role, provider stage semantics and private service-binding identity. No GitHub Actions production deploy or broad neutral bearer in public CI. Do not enable bridge flags until these native checks pass. First protected deployment is separate from root install/history purpose activation.
 
 **Remaining:** live provider/credential/reviewer enrollment, protected first bootstrap and two actual repeat stage/promotion transactions; independently reconciled recovery/unlock for failed transactions remains an attended exception (no generic release). Root history/bootstrap release and Gateway recovery remain independently gated. Synthetic tests and dry-run are not native acceptance.
+
+## Cloudflare-native exact review alternative (owner-directed correction)
+
+The independent Linux reviewer is **optional**, not an initial Pi-recovery
+prerequisite or a required host for this deployment bridge. Existing root
+installation uses the deployed Pi owner signer and its own exact approvals.
+The existing maintenance authority can instead use its independently
+administered **provider-side** configuration and existing AuthorityState
+P-256 key. No new host, signing key, Worker, queue or public endpoint.
+
+For this mode, an authorized neutral administrator explicitly enrolls the
+existing authority key ID for the new domain and enables
+`PI_SIGNER_NATIVE_REVIEW_ENABLED` and the existing review gate. The
+administrator supplies distinct exact canonical claims SHA256 pins in
+`PI_SIGNER_NATIVE_STAGE_CLAIMS_SHA256` and
+`PI_SIGNER_NATIVE_PROMOTE_CLAIMS_SHA256`. The fixed Git proposal's review
+field is then `{schema:"commandcenter.neutral.pi_signer_native_review_intent.v1",claims}`.
+Git transport cannot supply or modify owner pins. The existing authority cron
+requests a domain-separated signature from its private DO; the DO records the
+exact signed envelope create-once, and the existing private verification RPC
+checks current pin, expiry, enrolled key, signature and committed envelope
+before stage or promotion. All predecessor, receipt, queue, Editor scope,
+rollback and deployment gates are unchanged.
+
+Both modes default OFF until proper owner enrollment. This alternative removes
+a Linux reviewer dependency, **not** protected review. Exact per-action pins
+still require independently authorized provisioning; fully unattended policy
+approval beyond those pins remains a distinct admission, not a claimed result.
+No live deployment or key enrollment is implied by this source change.
