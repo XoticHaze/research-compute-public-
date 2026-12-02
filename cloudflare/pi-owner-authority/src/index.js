@@ -237,13 +237,13 @@ async function readPendingCCRootRelease(env) {
 }
 const page=`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cloudflare Pi root approval</title>
-<style>body{font:16px system-ui;margin:2rem auto;max-width:48rem;padding:1rem;background:#101822;color:#e8f1ff}
+<title>Pi Control · Protected approval</title>
+<style>body{font:16px system-ui;margin:2rem auto;max-width:62rem;padding:1rem;background:#101822;color:#e8f1ff}
 section{border:1px solid #455872;border-radius:10px;padding:1rem;margin:1rem 0}
 textarea,input{box-sizing:border-box;width:100%;padding:.6rem;color:#fff;background:#192a3c;border:1px solid #8ba5c9}
 textarea{height:9rem}button{margin:.5rem 0;padding:.7rem 1rem}
-pre{white-space:pre-wrap;overflow-wrap:anywhere}small{color:#aebed0}</style></head><body>
-<h1>Cloudflare primary Pi root release</h1>
+pre{white-space:pre-wrap;overflow-wrap:anywhere}small{color:#aebed0}button:disabled{opacity:.45;cursor:not-allowed}textarea[readonly]{opacity:.9} .summary{white-space:pre-wrap;overflow-wrap:anywhere;border-left:3px solid #8ba5c9;padding:.7rem;background:#172536}</style></head><body>
+<h1>Pi Control</h1>
 <p>This is the separately protected Cloudflare owner signer. Each request binds one source SHA,
 one installed predecessor, expiry and request ID. Pi root independently verifies before installation.</p>
 <section><h2>Readiness</h2><button id="refresh">Check protected signer</button><pre id="status"></pre></section>
@@ -258,7 +258,7 @@ one installed predecessor, expiry and request ID. Pi root independently verifies
 <button id="enroll">Acknowledge verified root enrollment</button></section>
 <section><h2>Independent machine issuer admission</h2>
 <p>One-time enrollment of a separately operated, reviewed release issuer. Public key only. Do not enter private keys or accept a key supplied by a Git proposal. Revocation stops subsequent issuance; a previously issued permit may remain valid until expiry.</p>
-<label>Independently verified issuer SPKI (base64)</label><input id="issuer-spki" autocomplete="off">
+<p class="summary" id="issuer-summary" role="status">Checking issuer status</p><label>Independently verified issuer SPKI (base64)</label><input id="issuer-spki" autocomplete="off">
 <label>Independently verified SHA-256 fingerprint</label><input id="issuer-fp" autocomplete="off">
 <p><label><input id="issuer-confirm" type="checkbox" style="width:auto">I independently verified the issuer identity, protected key custody and review scope.</label></p>
 <button id="issuer-admit">Admit exact issuer</button>
@@ -266,121 +266,35 @@ one installed predecessor, expiry and request ID. Pi root independently verifies
 <button id="issuer-revoke">Revoke issuer</button><pre id="issuer-result"></pre></section>
 <section><h2>Approve exact root release</h2>
 <button id="load-proposal">Load non-executing root release proposal</button>
-<label>Exact fresh typed pi.release.apply request JSON</label><textarea id="request" spellcheck="false"></textarea>
+<label>Exact fresh typed pi.release.apply request JSON</label><p class="summary" id="root-summary" role="status">No verified proposal loaded</p><textarea id="request" spellcheck="false" readonly></textarea>
 <p><label><input id="approved" type="checkbox" style="width:auto">
 I reviewed this exact source SHA, installed predecessor, expiry and request ID.</label></p>
-<button id="approve">Cloudflare-sign and dispatch once</button>
+<button id="approve" disabled>Cloudflare-sign and dispatch once</button>
 <label>Request ID for receipt</label><input id="rid"><button id="receipt">Check root receipt</button>
-<pre id="result"></pre></section>
+<pre id="result" role="status"></pre></section>
 <section><h2>Bot-only namespace rejoin (no Gateway restart)</h2>
 <p>The Pi already has a bounded rejoin operation. This signs only the exact existing
 bot restart, retains the image, mounts and Gateway, and grants no live-order authority.</p>
 <button id="load-rejoin">Load current CC bot rejoin proposal</button>
-<label>Exact fresh pi.bot.rejoin_existing request JSON</label><textarea id="rejoin-request" spellcheck="false"></textarea>
+<label>Exact fresh pi.bot.rejoin_existing request JSON</label><p class="summary" id="rejoin-summary" role="status">No verified proposal loaded</p><textarea id="rejoin-request" spellcheck="false" readonly></textarea>
 <p><label><input id="rejoin-approved" type="checkbox" style="width:auto">
 I approve only this exact existing bot restart, not Gateway restart or trading authority.</label></p>
-<button id="approve-rejoin">Sign and dispatch bot-only rejoin once</button>
+<button id="approve-rejoin" disabled>Sign and dispatch bot-only rejoin once</button>
 <label>Rejoin request ID for receipt</label><input id="rejoin-rid">
 <button id="rejoin-receipt">Check bot rejoin receipt</button>
-<pre id="rejoin-result"></pre></section>
+<pre id="rejoin-result" role="status"></pre></section>
 
 <section><h2>Lossless history storage consent (separately owner-approved)</h2>
 <p>Exact apply or revoke of identical 14TH27A/27B history-maintenance consent; no immediate sweep, protected release or live trading. Revocation stops new batches, but does not interrupt an already admitted batch. Disabled unless independently enabled.</p>
 <button id="load-storage">Load non-executing consent proposal</button>
-<label>Exact fresh typed request</label><textarea id="storage-request" spellcheck="false"></textarea>
+<label>Exact fresh typed request</label><p class="summary" id="storage-summary" role="status">No verified proposal loaded</p><textarea id="storage-request" spellcheck="false" readonly></textarea>
 <p><label><input id="storage-approved" type="checkbox" style="width:auto"> I approve this exact apply or revoke action, installed release, helper, lossless scope and expiry.</label></p>
-<button id="approve-storage">Sign and dispatch exact history consent action</button>
+<button id="approve-storage" disabled>Sign and dispatch exact history consent action</button>
 <label>Storage request ID</label><input id="storage-rid">
 <button id="storage-receipt">Check root consent receipt</button>
-<pre id="storage-result"></pre></section>
+<pre id="storage-result" role="status"></pre></section>
 <script src="/owner.js" defer></script></body></html>`;
-const client=`const $=x=>document.getElementById(x);
-async function api(path,doc){
- const opt=doc===undefined?{}:{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(doc)};
- const res=await fetch('/api/'+path,{...opt,credentials:'same-origin'}),obj=await res.json();
- if(!res.ok)throw Error(obj.error||'HTTP '+res.status);
- return obj;
-}
-async function show(fn){try{$('result').textContent=JSON.stringify(await fn(),null,2)}
-catch(e){$('result').textContent='Denied: '+e.message}}
-async function refresh(){try{$('status').textContent=JSON.stringify(await api('status'),null,2)}
-catch(e){$('status').textContent='Denied: '+e.message}}
-$('refresh').onclick=refresh;
-async function issuerAction(admit){
- try{
-  if(!$(admit?'issuer-confirm':'issuer-revoke-confirm').checked)throw Error('Explicit independent review required');
-  const sha256=$('issuer-fp').value.trim();
-  const result=await api(admit?'admit-issuer':'revoke-issuer',admit?{spki_b64:$('issuer-spki').value.trim(),sha256,confirm_independent_custody:true}:{sha256,confirm_revoke:true});
-  $('issuer-result').textContent=JSON.stringify(result,null,2);
-  $('issuer-confirm').checked=false;$('issuer-revoke-confirm').checked=false;await refresh();
- }catch(e){$('issuer-result').textContent='Denied: '+e.message}
-}
-$('issuer-admit').onclick=()=>issuerAction(true);
-$('issuer-revoke').onclick=()=>issuerAction(false);
-$('initialize').onclick=()=>show(async()=>{const code=$('activation').value;$('activation').value='';
-return api('initialize',{activation_code:code,confirm_first_issue:true})});
-$('enroll').onclick=()=>show(async()=>{const code=$('enroll-code').value;$('enroll-code').value='';
-return api('enroll',{activation_code:code,pi_enrolled_public_key_sha256:$('key-fp').value.trim(),confirm_independently_enrolled_on_pi:true})});
-$('load-proposal').onclick=()=>show(async()=>{
-  const proposal=await api('proposal');
-  $('request').value=JSON.stringify(proposal.request,null,2);
-  $('rid').value=proposal.request.request_id;
-  $('approved').checked=false;
-  return proposal;
-});
-$('approve').onclick=()=>show(async()=>{if(!$('approved').checked)throw Error('Exact owner review required');
-const request=JSON.parse($('request').value),res=await api('approve-root',{request,approve_exact_release:true});
-$('rid').value=request.request_id;$('approved').checked=false;return res});
-$('receipt').onclick=()=>show(()=>api('receipt?request_id='+encodeURIComponent($('rid').value.trim())));
-
-$('load-rejoin').onclick=()=>show(async()=>{
- const proposal=await api('rejoin-proposal');
- $('rejoin-request').value=JSON.stringify(proposal.request,null,2);
- $('rejoin-rid').value=proposal.request.request_id;
- $('rejoin-approved').checked=false;
- return proposal;
-});
-$('approve-rejoin').onclick=async()=>{
- try{
-  if(!$('rejoin-approved').checked)throw Error('Exact bot-only rejoin review required');
-  const request=JSON.parse($('rejoin-request').value);
-  const result=await api('approve-rejoin',{request,approve_exact_bot_rejoin:true});
-  $('rejoin-rid').value=request.request_id;
-  $('rejoin-approved').checked=false;
-  $('rejoin-result').textContent=JSON.stringify(result,null,2);
- }catch(e){$('rejoin-result').textContent='Denied: '+e.message}
-};
-$('rejoin-receipt').onclick=async()=>{
- try{$('rejoin-result').textContent=JSON.stringify(
-  await api('rejoin-receipt?request_id='+encodeURIComponent($('rejoin-rid').value.trim())),null,2)}
- catch(e){$('rejoin-result').textContent='Denied: '+e.message}
-};
-
-$('load-storage').onclick=async()=>{
- try{
-  const proposal=await api('storage-proposal');
-  $('storage-request').value=JSON.stringify(proposal.request,null,2);
-  $('storage-rid').value=proposal.request.request_id;
-  $('storage-approved').checked=false;
-  $('storage-result').textContent=JSON.stringify(proposal,null,2);
- }catch(e){$('storage-result').textContent='Denied: '+e.message}
-};
-$('approve-storage').onclick=async()=>{
- try{
-  if(!$('storage-approved').checked)throw Error('Exact storage-only owner review required');
-  const request=JSON.parse($('storage-request').value);
-  const result=await api('approve-storage',{request,approve_exact_storage_consent:true});
-  $('storage-rid').value=request.request_id;
-  $('storage-approved').checked=false;
-  $('storage-result').textContent=JSON.stringify(result,null,2);
- }catch(e){$('storage-result').textContent='Denied: '+e.message}
-};
-$('storage-receipt').onclick=async()=>{
- try{$('storage-result').textContent=JSON.stringify(await api(
-   'storage-receipt?request_id='+encodeURIComponent($('storage-rid').value.trim())),null,2)}
- catch(e){$('storage-result').textContent='Denied: '+e.message}
-};
-refresh();`;
+const client="(function ownerClient(document,fetch,now,schedule){\n  const $=id=>document.getElementById(id);\n  function classifyError(e){\n    const code=String(e?.message||e);\n    if(/not_fresh|expired_or_overlong|proposal_expired/.test(code))return \"Not fresh: expired or outside the allowed time window\";\n    if(/not_admitted|access_denied|protected_owner_action_denied|trust_anchor_not_activated|enrollment_required/.test(code))return \"Authorization not admitted\";\n    if(/occupied_or_replay/.test(code))return \"Queue occupied or replay prevented\";\n    if(/write_failed|write_unverified|readback_mismatch/.test(code))return \"Dispatch unverified: check the exact receipt before retrying\";\n    if(/unavailable|HTTP|network|fetch/i.test(code))return \"Read or transport unavailable\";\n    if(/review required/i.test(code))return \"Explicit owner review required\";\n    return \"Request rejected or invalid\";\n  }\n  function resultLabel(obj){\n    if(obj?.root_receipt_verified===true){\n      if(obj.status===\"passed\")return \"Native receipt passed (independent live readback is separate)\";\n      if(obj.status===\"failed\")return \"Native execution failed\";\n      if(obj.status===\"indeterminate\")return \"Native execution indeterminate\";\n    }\n    if(obj?.status===\"PENDING\"&&obj.root_receipt_verified===false)return \"No verified native terminal receipt yet\";\n    if(obj?.cloudflare_signature_issued===true&&obj.root_execution_verified===false)return \"Signed and dispatched; native execution not verified\";\n    if(obj?.review_only===true&&obj.cloudflare_signature_issued===false)return \"Proposal loaded for review; no signature issued\";\n    return \"Response received; no native execution claim\";\n  }\n  async function api(path,doc){\n    const opt=doc===undefined?{}:{method:\"POST\",headers:{\"content-type\":\"application/json\"},body:JSON.stringify(doc)};\n    const res=await fetch(\"/api/\"+path,{...opt,credentials:\"same-origin\"});\n    let obj;try{obj=await res.json()}catch{throw Error(\"HTTP \"+res.status+\" (unreadable response)\")}\n    if(!res.ok)throw Error(obj.error||\"HTTP \"+res.status);\n    return obj;\n  }\n  function result(id,obj){$(id).textContent=resultLabel(obj)+\"\\n\"+JSON.stringify(obj,null,2)}\n  function failure(id,e){$(id).textContent=classifyError(e)+\"\\n\"+String(e?.message||e)}\n  let readiness=null;\n  const lanes=[\n    {load:\"load-proposal\",proposal:\"proposal\",input:\"request\",confirm:\"approved\",approve:\"approve\",endpoint:\"approve-root\",approval:\"approve_exact_release\",rid:\"rid\",receipt:\"receipt\",result:\"result\",summary:\"root-summary\",flag:\"normal_release_enabled\"},\n    {load:\"load-rejoin\",proposal:\"rejoin-proposal\",input:\"rejoin-request\",confirm:\"rejoin-approved\",approve:\"approve-rejoin\",endpoint:\"approve-rejoin\",approval:\"approve_exact_bot_rejoin\",rid:\"rejoin-rid\",receipt:\"rejoin-receipt\",result:\"rejoin-result\",summary:\"rejoin-summary\",flag:\"bot_rejoin_enabled\"},\n    {load:\"load-storage\",proposal:\"storage-proposal\",input:\"storage-request\",confirm:\"storage-approved\",approve:\"approve-storage\",endpoint:\"approve-storage\",approval:\"approve_exact_storage_consent\",rid:\"storage-rid\",receipt:\"storage-receipt\",result:\"storage-result\",summary:\"storage-summary\",flag:\"history_storage_enabled\"},\n  ];\n  function isFresh(l){return l.request!==null&&Number.isFinite(Date.parse(l.request.expires_at))&&Date.parse(l.request.expires_at)>now()}\n  function ready(l){return readiness?.initialized===true&&readiness?.enrolled===true&&readiness?.queue_configured===true&&readiness?.root_public_fingerprint_configured===true&&readiness?.isolated_cloudflare_signer_enabled===true&&readiness?.[l.flag]===true}\n  function render(l){\n    const fresh=isFresh(l),admitted=ready(l);\n    if(!fresh||!admitted)$(l.confirm).checked=false;\n    $(l.confirm).disabled=l.busy||!fresh||!admitted;\n    $(l.approve).disabled=l.busy||!fresh||!admitted||!$(l.confirm).checked;\n    $(l.load).disabled=l.busy;\n    $(l.receipt).disabled=l.busy;\n    const p=l.request;\n    $(l.summary).textContent=p?\n      (fresh?(admitted?\"Ready for exact owner review\":\"Proposal loaded; signing not ready\"):\"Expired; load a new proposal\")+\n      \"\\nRequest: \"+p.request_id+\"\\nAction: \"+p.action+\"\\nPredecessor: \"+p.expected_release+\n      \"\\nExpires (UTC): \"+p.expires_at+\"\\n\"+(p.source_sha?\"Source: \"+p.source_sha:p.helper_git_blob?\"Helper: \"+p.helper_git_blob:\"\")\n      :(l.message||\"No verified proposal loaded\");\n  }\n  function clear(l,message){\n    l.request=null;l.message=message;$(l.input).value=\"\";$(l.confirm).checked=false;render(l);\n  }\n  async function run(l,fn){\n    if(l.busy)return;\n    l.busy=true;render(l);\n    try{await fn()}catch(e){failure(l.result,e)}finally{l.busy=false;render(l)}\n  }\n  async function load(l){\n    return run(l,async()=>{\n      clear(l,\"Loading current proposal\");\n      try{\n        const p=await api(l.proposal);\n        if(p.review_only!==true||p.cloudflare_signature_issued!==false||!p.request||typeof p.request.request_id!==\"string\")throw Error(\"proposal_shape_invalid\");\n        l.request=JSON.parse(JSON.stringify(p.request));\n        $(l.input).value=JSON.stringify(l.request,null,2);\n        $(l.rid).value=l.request.request_id;\n        result(l.result,p);\n      }catch(e){clear(l,classifyError(e));throw e}\n    });\n  }\n  async function submit(l){\n    if(l.busy||!isFresh(l)||!ready(l)||!$(l.confirm).checked){$(l.confirm).checked=false;render(l);return}\n    const request=l.request;\n    // Consume the reviewed UI snapshot. Reload and explicitly review before any new attempt.\n    return run(l,async()=>{\n      $(l.rid).value=request.request_id;\n      clear(l,\"Review consumed; use the same request ID to check the native receipt\");\n      result(l.result,await api(l.endpoint,{request,[l.approval]:true}));\n    });\n  }\n  async function receipt(l){\n    return run(l,async()=>{\n      const id=$(l.rid).value.trim();\n      if(!id)throw Error(\"Enter a request ID for receipt\");\n      result(l.result,await api(l.receipt+\"?request_id=\"+encodeURIComponent(id)));\n    });\n  }\n  for(const l of lanes){\n    l.busy=false;l.request=null;\n    $(l.input).readOnly=true;\n    $(l.confirm).onchange=()=>render(l);\n    $(l.load).onclick=()=>load(l);\n    $(l.approve).onclick=()=>submit(l);\n    $(l.receipt).onclick=()=>receipt(l);\n    render(l);\n  }\n  async function refresh(){\n    try{\n      readiness=await api(\"status\");\n      $(\"status\").textContent=JSON.stringify(readiness,null,2);\n      $(\"issuer-summary\").textContent=readiness.independent_release_issuer_configured===true?\n        (readiness.scheduled_root_enabled===true?\"Issuer configured; scheduled route enabled (native acceptance not established)\":\"Issuer configured; scheduled route disabled\"):\n        \"Independent issuer not confirmed configured; no scheduled authority inferred\";\n    }catch(e){\n      readiness=null;failure(\"status\",e);$(\"issuer-summary\").textContent=\"Issuer status unavailable\";\n    }\n    for(const l of lanes)render(l);\n  }\n  $(\"refresh\").onclick=refresh;\n  async function oneTime(id,fn){try{result(id,await fn());await refresh()}catch(e){failure(id,e)}}\n  $(\"initialize\").onclick=()=>oneTime(\"result\",()=>{const code=$(\"activation\").value;$(\"activation\").value=\"\";return api(\"initialize\",{activation_code:code,confirm_first_issue:true})});\n  $(\"enroll\").onclick=()=>oneTime(\"result\",()=>{const code=$(\"enroll-code\").value;$(\"enroll-code\").value=\"\";return api(\"enroll\",{activation_code:code,pi_enrolled_public_key_sha256:$(\"key-fp\").value.trim(),confirm_independently_enrolled_on_pi:true})});\n  async function issuerAction(admit){\n    const confirm=$(admit?\"issuer-confirm\":\"issuer-revoke-confirm\");\n    if(!confirm.checked){failure(\"issuer-result\",Error(\"Explicit independent review required\"));return}\n    $(\"issuer-confirm\").checked=false;$(\"issuer-revoke-confirm\").checked=false;\n    const sha256=$(\"issuer-fp\").value.trim();\n    return oneTime(\"issuer-result\",()=>api(admit?\"admit-issuer\":\"revoke-issuer\",admit?{spki_b64:$(\"issuer-spki\").value.trim(),sha256,confirm_independent_custody:true}:{sha256,confirm_revoke:true}));\n  }\n  $(\"issuer-admit\").onclick=()=>issuerAction(true);\n  $(\"issuer-revoke\").onclick=()=>issuerAction(false);\n  schedule(()=>{for(const l of lanes)render(l)},1000);\n  return {refresh,load,submit,receipt,lanes,classifyError,resultLabel};\n})(document,fetch,()=>Date.now(),setInterval).refresh();";
 const noStore={headers:{'content-type':'text/html; charset=utf-8','cache-control':'private, no-store',
 'x-content-type-options':'nosniff','referrer-policy':'no-referrer',
 'content-security-policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"}};
