@@ -126,6 +126,15 @@ async function exerciseOperatorUI(source){
   for(let i=0;i<45;i++)await $("receipt").onclick();
   check("history bounded at 40 observations",history().split("\n").length===40);
   check("pending never reported as terminal",history().split("\n").every(x=>x.includes("NATIVE PENDING")));
+  const advanced=html.indexOf('<details id="advanced-setup">');
+  const routine=html.indexOf('<section id="routine-approval">');
+  check("routine approval precedes advanced administration",routine>=0&&advanced>routine);
+  check("advanced administration closed by default",advanced>=0&&!html.includes('<details id="advanced-setup" open'));
+  for(const id of ["activation","enroll-code","issuer-spki","issuer-fp"]){
+    check(id+" isolated in advanced section",html.indexOf('id="'+id+'"')>advanced);
+  }
+  check("scheduled status remains above normal approval",html.indexOf('id="issuer-summary"')<routine);
+  check("ordinary approval does not invoke setup APIs",!posts().some(x=>["/api/initialize","/api/enroll"].includes(x.url)));
   return checks;
 }
 const source=readFileSync(new URL('../src/index.js',import.meta.url),'utf8');
