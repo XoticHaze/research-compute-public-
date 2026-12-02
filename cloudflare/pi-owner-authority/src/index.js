@@ -293,6 +293,7 @@ I approve only this exact existing bot restart, not Gateway restart or trading a
 <label>Storage request ID</label><input id="storage-rid">
 <button id="storage-receipt">Check root consent receipt</button>
 <pre id="storage-result" role="status"></pre></section>
+<section><h2>Execution history</h2><p>Last 40 observations in this open page only. No stored credentials, signatures or request payloads. Signed dispatch and native terminal receipts are separate; reload clears this view.</p><pre id="execution-history" role="log" aria-live="polite">No execution observations in this page.</pre></section>
 <script src="/owner.js" defer></script></body></html>`;
 const client=String.raw`(function ownerClient(document,fetch,now,schedule){
   const $=id=>document.getElementById(id);
@@ -301,7 +302,8 @@ const client=String.raw`(function ownerClient(document,fetch,now,schedule){
     if(/not_fresh|expired_or_overlong|proposal_expired/.test(code))return "Not fresh: expired or outside the allowed time window";
     if(/not_admitted|access_denied|protected_owner_action_denied|trust_anchor_not_activated|enrollment_required|HTTP (401|403)\b/.test(code))return "Authorization not admitted";
     if(/occupied_or_replay/.test(code))return "Queue occupied or replay prevented";
-    if(/write_failed|write_unverified|readback_mismatch/.test(code))return "Dispatch unverified: check the exact receipt before retrying";
+    if(/write_failed|write_unverified|readback_mismatch|dispatch_response_unverified|dispatch_response_identity_mismatch/.test(code))return "Dispatch unverified: check the exact receipt before retrying";
+    if(/receipt_response_identity_mismatch/.test(code))return "Receipt response identity mismatch";
     if(/unavailable|HTTP|network|fetch/i.test(code))return "Read or transport unavailable";
     if(/review required|confirmation_required/i.test(code))return "Explicit owner review required";
     return "Request rejected or invalid";
@@ -326,6 +328,12 @@ const client=String.raw`(function ownerClient(document,fetch,now,schedule){
   }
   function result(id,obj){$(id).textContent=resultLabel(obj)+"\n"+JSON.stringify(obj,null,2)}
   function failure(id,e){$(id).textContent=classifyError(e)+"\n"+String(e?.message||e)}
+  const executionHistory=[];
+  function observe(l,id,stage,label){
+    executionHistory.unshift([new Date(now()).toISOString(),l.endpoint,id,stage,label].join(" | "));
+    if(executionHistory.length>40)executionHistory.pop();
+    $("execution-history").textContent=executionHistory.join("\n");
+  }
   let readiness=null,readinessGeneration=0,issuerBusy=false;
   const lanes=[
     {load:"load-proposal",proposal:"proposal",input:"request",confirm:"approved",approve:"approve",endpoint:"approve-root",approval:"approve_exact_release",rid:"rid",receipt:"receipt",result:"result",summary:"root-summary",flag:"normal_release_enabled"},
@@ -376,14 +384,33 @@ const client=String.raw`(function ownerClient(document,fetch,now,schedule){
     return run(l,async()=>{
       $(l.rid).value=request.request_id;
       clear(l,"Review consumed; use the same request ID to check the native receipt");
-      result(l.result,await api(l.endpoint,{request,[l.approval]:true}));
+      try{
+        const obj=await api(l.endpoint,{request,[l.approval]:true});
+        if(obj?.request_id!==request.request_id)throw Error("dispatch_response_identity_mismatch");
+        if(obj.cloudflare_signature_issued!==true||obj.root_execution_verified!==false)throw Error("dispatch_response_unverified");
+        observe(l,request.request_id,"SIGNED DISPATCH",resultLabel(obj));
+        result(l.result,obj);
+      }catch(e){
+        observe(l,request.request_id,"DISPATCH NOT VERIFIED",classifyError(e));
+        throw e;
+      }
     });
   }
   async function receipt(l){
     return run(l,async()=>{
       const id=$(l.rid).value.trim();
       if(!id)throw Error("Enter a request ID for receipt");
-      result(l.result,await api(l.receipt+"?request_id="+encodeURIComponent(id)));
+      try{
+        const obj=await api(l.receipt+"?request_id="+encodeURIComponent(id));
+        if(obj?.request_id!==id)throw Error("receipt_response_identity_mismatch");
+        const stage=obj.root_receipt_verified===true&&["passed","failed","indeterminate"].includes(obj.status)?"NATIVE TERMINAL":
+          obj.root_receipt_verified===false&&obj.status==="PENDING"?"NATIVE PENDING":"RECEIPT NOT VERIFIED";
+        observe(l,id,stage,resultLabel(obj));
+        result(l.result,obj);
+      }catch(e){
+        observe(l,id,"RECEIPT NOT VERIFIED",classifyError(e));
+        throw e;
+      }
     });
   }
   for(const l of lanes){
