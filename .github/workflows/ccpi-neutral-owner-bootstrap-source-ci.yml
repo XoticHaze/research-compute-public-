@@ -58,7 +58,8 @@ jobs:
       - name: Verify local canonical signer module pinned and no external runtime imports
         run: |
           set -euo pipefail
-          test "$(git hash-object cloudflare/pi-owner-authority/src/pi_owner_approval.js)" = 1e209395ac28e39b220762f67c27d8b8826b3fce
+          # Exact PR candidate blob; this is a source integrity check, NOT independent deployment approval.
+          test "$(git hash-object cloudflare/pi-owner-authority/src/pi_owner_approval.js)" = c5da2999f0b3d35c8689f087026b62f5ffc5f16a
           ! grep -q '../../operator-console/' cloudflare/pi-owner-authority/src/index.js
           node --check cloudflare/pi-owner-authority/src/index.js
           node --check cloudflare/pi-owner-authority/src/pi_owner_approval.js
