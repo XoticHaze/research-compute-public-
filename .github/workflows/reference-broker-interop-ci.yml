@@ -111,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           # Existing source-only runner; no provider token, no live operation.
-          signer=9e16a8338d8becf0b0b3009b905cd5e241101899
+          signer=b1e1d53c3d7523aebb9aeff61fdc48ba7b0b74e8
           bridge=f2be10a2422fbd2f9f1e986f221f9bc5bf3fbd21
           git fetch --no-tags origin "$signer" "$bridge"
           package="$RUNNER_TEMP/neutral-pi-signer-bootstrap"
