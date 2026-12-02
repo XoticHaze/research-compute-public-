@@ -33,14 +33,14 @@ async function exerciseOperatorUI(source){
     }else if(Object.hasOwn(fixtures,url)){
       if(proposalError){ok=false;http=403;data={error:proposalError}}
       else data={review_only:true,cloudflare_signature_issued:false,request:fixtures[url]};
-    }else if(url.includes("receipt?"))data=receiptState;
+    }else if(url.includes("receipt?"))data={request_id:decodeURIComponent(url.split("request_id=")[1]),...receiptState};
     else {
       if(postBarrier)await postBarrier;
-      data={cloudflare_signature_issued:true,root_execution_verified:false};
+      data={request_id:JSON.parse(opt.body).request?.request_id,cloudflare_signature_issued:true,root_execution_verified:false};
     }
     return {ok,status:http,json:async()=>data};
   };
-  await new Function("document","fetch","setInterval","Date","return "+js)(document,fetch,fn=>{ticker=fn},{now:()=>clock,parse:Date.parse});
+  await new Function("document","fetch","setInterval","Date","return "+js)(document,fetch,fn=>{ticker=fn},Object.assign(function(value){return new Date(value)},{now:()=>clock,parse:Date.parse}));
   const checks=[];
   function check(name,test){if(!test)throw Error("FAIL "+name);checks.push(name)}
   function posts(){return calls.filter(x=>x.opt.method==="POST")}
@@ -115,6 +115,17 @@ async function exerciseOperatorUI(source){
   check("revoke uses separate endpoint and exact fingerprint",posts().at(-1).url==="/api/revoke-issuer"&&JSON.parse(posts().at(-1).opt.body).confirm_revoke===true);
   status.bootstrap_permit_configured=true;await $("refresh").onclick();
   check("bootstrap permit blocks owner issuer enrollment",$("issuer-confirm").disabled&&$("issuer-revoke-confirm").disabled);
+  const history=()=> $("execution-history").textContent;
+  check("signed dispatch kept separate from terminal",history().includes("SIGNED DISPATCH")&&history().includes("NATIVE TERMINAL"));
+  check("history identifies exact request",history().includes("synthetic-root-1"));
+  receiptState={status:"passed",root_receipt_verified:true,request_id:"wrong-id"};
+  await $("receipt").onclick();
+  check("foreign receipt cannot become verified",history().split("\n")[0].includes("RECEIPT NOT VERIFIED")&&!history().split("\n")[0].includes("NATIVE TERMINAL"));
+  check("identity mismatch visible",$("result").textContent.includes("Receipt response identity mismatch"));
+  receiptState={status:"PENDING",root_receipt_verified:false};
+  for(let i=0;i<45;i++)await $("receipt").onclick();
+  check("history bounded at 40 observations",history().split("\n").length===40);
+  check("pending never reported as terminal",history().split("\n").every(x=>x.includes("NATIVE PENDING")));
   return checks;
 }
 const source=readFileSync(new URL('../src/index.js',import.meta.url),'utf8');
