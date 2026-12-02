@@ -511,3 +511,48 @@ test("native stage pin never grants promotion; exact promotion pin independently
   await assert.rejects(issueNativeReview(changedEnv,{schema:NATIVE_INTENT_SCHEMA,claims:changed},f.id,f.key.privateKey,f.storage,now),/replay_drift/);
   await assert.rejects(verifyNativeReview(changedEnv,stage,f.id,f.key.publicKey,f.storage,now),/exact_owner_pin/);
 });
+
+test("native queue intent requires protected pin; actual crypto handoff verifies separately and reexports durable terminal",async()=>{
+  const f=await nativeFixture(),c=f.intent.claims;
+  const proposal={schema:"commandcenter.neutral.pi_signer_deployment_proposal.v1",action:"stage",request_id:c.request_id,review:f.intent};
+  let stored=null,terminal=null,issues=0,dispatches=0,writes=0;
+  const env={...f.env,PI_SIGNER_NATIVE_STAGE_CLAIMS_SHA256:"",PI_SIGNER_BRIDGE_QUEUE_ENABLED:"1",
+    PI_SIGNER_BRIDGE_QUEUE_TOKEN:{get:async()=>"synthetic-fixture-token"},
+    MAINTAINER:{
+      readPiSignerStageReceipt:async id=>{assert.equal(id,c.request_id);return terminal;},
+      stagePiSignerDeployment:async w=>{
+        const verified=await verifyNativeReview(env,w,f.id,f.key.publicKey,f.storage,now);
+        assert.deepEqual(verified,c);dispatches++;
+        terminal={review_sha256:await sha256(canonical(verified)),
+          receipt:{request_id:verified.request_id,secret_material_included:false,root_authority_granted:false,status:"STAGED_FIXTURE"}};
+      }
+    }};
+  const issue=async intent=>{issues++;return issueNativeReview(env,intent,f.id,f.key.privateKey,f.storage,now);};
+  const original=globalThis.fetch;
+  const make=doc=>Response.json({sha:"a".repeat(40),encoding:"base64",content:Buffer.from(canonical(doc)).toString("base64")});
+  globalThis.fetch=async(url,init={})=>{
+    const u=new URL(url);assert.equal(u.origin,"https://api.github.com");
+    if(u.pathname.endsWith("/signer-deployment-proposal.json")){
+      assert.equal(u.searchParams.get("ref"),"pi-node-inbox");return make(proposal);
+    }
+    assert.ok(u.pathname.endsWith("/signer-deployment-results/"+c.request_id+".json"));
+    if(init.method==="PUT"){
+      const body=JSON.parse(init.body);assert.equal(body.branch,"pi-node-outbox");assert.equal(body.sha,undefined);
+      writes++;stored=JSON.parse(Buffer.from(body.content,"base64").toString("utf8"));
+      return Response.json({content:{sha:"a".repeat(40)}});
+    }
+    return stored?make(stored):new Response("",{status:404});
+  };
+  try{
+    await assert.rejects(pollPiSignerDeploymentQueue(env),/native_review_rpc_missing/);
+    await assert.rejects(pollPiSignerDeploymentQueue(env,issue),/exact_owner_pin/);
+    assert.equal(dispatches,0);assert.equal(writes,0);
+    env.PI_SIGNER_NATIVE_STAGE_CLAIMS_SHA256=f.env.PI_SIGNER_NATIVE_STAGE_CLAIMS_SHA256;
+    assert.equal((await pollPiSignerDeploymentQueue(env,issue)).status,"RECEIPT_VERIFIED");
+    assert.equal(issues,2);assert.equal(dispatches,1);assert.equal(writes,1);
+    env.PI_SIGNER_NATIVE_REVIEW_ENABLED="0";
+    assert.equal((await pollPiSignerDeploymentQueue(env)).status,"RECEIPT_VERIFIED");
+    assert.equal(issues,2);assert.equal(dispatches,1);assert.equal(writes,1);
+    assert.equal(stored.proposal_sha256,await sha256(canonical(proposal)));
+  }finally{globalThis.fetch=original;}
+});
