@@ -242,41 +242,23 @@ const page=`<!doctype html><html lang="en"><head><meta charset="utf-8">
 section{border:1px solid #455872;border-radius:10px;padding:1rem;margin:1rem 0}
 textarea,input{box-sizing:border-box;width:100%;padding:.6rem;color:#fff;background:#192a3c;border:1px solid #8ba5c9}
 textarea{height:9rem}button{margin:.5rem 0;padding:.7rem 1rem}
-pre{white-space:pre-wrap;overflow-wrap:anywhere}small{color:#aebed0}button:disabled{opacity:.45;cursor:not-allowed}textarea[readonly]{opacity:.9} .summary{white-space:pre-wrap;overflow-wrap:anywhere;border-left:3px solid #8ba5c9;padding:.7rem;background:#172536}</style></head><body>
+pre{white-space:pre-wrap;overflow-wrap:anywhere}small{color:#aebed0}button:disabled{opacity:.45;cursor:not-allowed}textarea[readonly]{opacity:.9}summary{cursor:pointer;font-weight:600;padding:.5rem 0}#advanced-setup{margin:1.5rem 0;color:#aebed0}#advanced-setup section{color:#e8f1ff} .summary{white-space:pre-wrap;overflow-wrap:anywhere;border-left:3px solid #8ba5c9;padding:.7rem;background:#172536}</style></head><body>
 <h1>Pi Control</h1>
-<p>This is the separately protected Cloudflare owner signer. Each request binds one source SHA,
-one installed predecessor, expiry and request ID. Pi root independently verifies before installation.</p>
-<section><h2>Readiness</h2><button id="refresh">Check protected signer</button><p class="summary" id="readiness-summary" role="status">Checking readiness</p><details><summary>Full readiness response</summary><pre id="status"></pre></details></section>
-<section><h2>One-time owner initialization</h2>
-<p><small>Only when independently approved and first issuance is enabled by Cloudflare admin.</small></p>
-<label>Owner activation code (not saved)</label><input id="activation" type="password" autocomplete="off">
-<button id="initialize" disabled>Issue initial Cloudflare Ed25519 key</button><pre id="initialize-result" role="status"></pre></section>
-<section><h2>One-time public-key enrollment acknowledgement</h2>
-<p><small>Only after independent root-side PEM fingerprint verification.</small></p>
-<label>Pi-verified public SPKI SHA-256</label><input id="key-fp">
-<label>Activation code</label><input id="enroll-code" type="password" autocomplete="off">
-<button id="enroll" disabled>Acknowledge verified root enrollment</button><pre id="enroll-result" role="status"></pre></section>
-<section><h2>Independent machine issuer admission</h2>
-<p>One-time enrollment of a separately operated, reviewed release issuer. Public key only. Do not enter private keys or accept a key supplied by a Git proposal. Revocation stops subsequent issuance; a previously issued permit may remain valid until expiry.</p>
-<p class="summary" id="issuer-summary" role="status">Checking issuer status</p><label>Independently verified issuer SPKI (base64)</label><input id="issuer-spki" autocomplete="off">
-<label>Independently verified SHA-256 fingerprint</label><input id="issuer-fp" autocomplete="off">
-<p><label><input id="issuer-confirm" type="checkbox" style="width:auto">I independently verified the issuer identity, protected key custody and review scope.</label></p>
-<button id="issuer-admit" disabled>Admit exact issuer</button>
-<p><label><input id="issuer-revoke-confirm" type="checkbox" style="width:auto">Revoke the exact fingerprint above.</label></p>
-<button id="issuer-revoke" disabled>Revoke issuer</button><pre id="issuer-result"></pre></section>
-<section><h2>Approve exact root release</h2>
-<button id="load-proposal">Load non-executing root release proposal</button>
-<label>Exact fresh typed pi.release.apply request JSON</label><p class="summary" id="root-summary" role="status">No verified proposal loaded</p><textarea id="request" spellcheck="false" readonly></textarea>
+<p>Load the current proposal, review its exact details, then approve. The existing Cloudflare signer handles signing and dispatch; Pi root verifies and reports the native result. No recurring token or key entry.</p>
+<section><h2>Connection and approval status</h2><p class="summary" id="readiness-summary" role="status">Checking readiness</p><p class="summary" id="issuer-summary" role="status">Checking scheduled approval status</p><button id="refresh">Refresh status</button><details><summary>Technical readiness details</summary><pre id="status"></pre></details></section>
+<section id="routine-approval"><h2>Approve deployment</h2>
+<button id="load-proposal">Load deployment proposal</button>
+<p class="summary" id="root-summary" role="status">No verified proposal loaded</p><details open><summary>Exact proposal JSON</summary><textarea id="request" aria-label="Exact root release proposal JSON" spellcheck="false" readonly></textarea></details>
 <p><label><input id="approved" type="checkbox" style="width:auto">
 I reviewed this exact source SHA, installed predecessor, expiry and request ID.</label></p>
-<button id="approve" disabled>Cloudflare-sign and dispatch once</button>
+<button id="approve" disabled>Approve and dispatch</button>
 <label>Request ID for receipt</label><input id="rid"><button id="receipt">Check root receipt</button>
 <pre id="result" role="status"></pre></section>
 <section><h2>Bot-only namespace rejoin (no Gateway restart)</h2>
 <p>The Pi already has a bounded rejoin operation. This signs only the exact existing
 bot restart, retains the image, mounts and Gateway, and grants no live-order authority.</p>
 <button id="load-rejoin">Load current CC bot rejoin proposal</button>
-<label>Exact fresh pi.bot.rejoin_existing request JSON</label><p class="summary" id="rejoin-summary" role="status">No verified proposal loaded</p><textarea id="rejoin-request" spellcheck="false" readonly></textarea>
+<p class="summary" id="rejoin-summary" role="status">No verified proposal loaded</p><details open><summary>Exact BOT proposal JSON</summary><textarea id="rejoin-request" aria-label="Exact BOT rejoin proposal JSON" spellcheck="false" readonly></textarea></details>
 <p><label><input id="rejoin-approved" type="checkbox" style="width:auto">
 I approve only this exact existing bot restart, not Gateway restart or trading authority.</label></p>
 <button id="approve-rejoin" disabled>Sign and dispatch bot-only rejoin once</button>
@@ -287,13 +269,31 @@ I approve only this exact existing bot restart, not Gateway restart or trading a
 <section><h2>Lossless history storage consent (separately owner-approved)</h2>
 <p>Exact apply or revoke of identical 14TH27A/27B history-maintenance consent; no immediate sweep, protected release or live trading. Revocation stops new batches, but does not interrupt an already admitted batch. Disabled unless independently enabled.</p>
 <button id="load-storage">Load non-executing consent proposal</button>
-<label>Exact fresh typed request</label><p class="summary" id="storage-summary" role="status">No verified proposal loaded</p><textarea id="storage-request" spellcheck="false" readonly></textarea>
+<p class="summary" id="storage-summary" role="status">No verified proposal loaded</p><details open><summary>Exact storage consent JSON</summary><textarea id="storage-request" aria-label="Exact storage consent proposal JSON" spellcheck="false" readonly></textarea></details>
 <p><label><input id="storage-approved" type="checkbox" style="width:auto"> I approve this exact apply or revoke action, installed release, helper, lossless scope and expiry.</label></p>
 <button id="approve-storage" disabled>Sign and dispatch exact history consent action</button>
 <label>Storage request ID</label><input id="storage-rid">
 <button id="storage-receipt">Check root consent receipt</button>
 <pre id="storage-result" role="status"></pre></section>
 <section><h2>Execution history</h2><p>Last 40 observations in this open page only. No stored credentials, signatures or request payloads. Signed dispatch and native terminal receipts are separate; reload clears this view.</p><pre id="execution-history" role="log" aria-live="polite">No execution observations in this page.</pre></section>
+<details id="advanced-setup"><summary>Advanced administration and recovery</summary><p>Existing installations do not need these controls for routine approval. Use only for independently authorized first-time setup, enrollment or issuer maintenance.</p><section><h2>One-time owner initialization</h2>
+<p><small>Only when independently approved and first issuance is enabled by Cloudflare admin.</small></p>
+<label>Owner activation code (not saved)</label><input id="activation" type="password" autocomplete="off">
+<button id="initialize" disabled>Issue initial Cloudflare Ed25519 key</button><pre id="initialize-result" role="status"></pre></section>
+<section><h2>One-time public-key enrollment acknowledgement</h2>
+<p><small>Only after independent root-side PEM fingerprint verification.</small></p>
+<label>Pi-verified public SPKI SHA-256</label><input id="key-fp">
+<label>Activation code</label><input id="enroll-code" type="password" autocomplete="off">
+<button id="enroll" disabled>Acknowledge verified root enrollment</button><pre id="enroll-result" role="status"></pre></section>
+<section><h2>Independent machine issuer admission</h2>
+<p>One-time enrollment of a separately operated, reviewed release issuer. Public key only. Do not enter private keys or accept a key supplied by a Git proposal. Revocation stops subsequent issuance; a previously issued permit may remain valid until expiry.</p>
+<label>Independently verified issuer SPKI (base64)</label><input id="issuer-spki" autocomplete="off">
+<label>Independently verified SHA-256 fingerprint</label><input id="issuer-fp" autocomplete="off">
+<p><label><input id="issuer-confirm" type="checkbox" style="width:auto">I independently verified the issuer identity, protected key custody and review scope.</label></p>
+<button id="issuer-admit" disabled>Admit exact issuer</button>
+<p><label><input id="issuer-revoke-confirm" type="checkbox" style="width:auto">Revoke the exact fingerprint above.</label></p>
+<button id="issuer-revoke" disabled>Revoke issuer</button><pre id="issuer-result"></pre></section>
+</details>
 <script src="/owner.js" defer></script></body></html>`;
 const client=String.raw`(function ownerClient(document,fetch,now,schedule){
   const $=id=>document.getElementById(id);
