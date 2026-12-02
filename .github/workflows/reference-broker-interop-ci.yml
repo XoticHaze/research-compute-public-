@@ -112,7 +112,7 @@ jobs:
           set -euo pipefail
           # Existing source-only runner; no provider token, no live operation.
           signer=b1e1d53c3d7523aebb9aeff61fdc48ba7b0b74e8
-          bridge=f2be10a2422fbd2f9f1e986f221f9bc5bf3fbd21
+          bridge=bc603cfa7fd5340b831896e2afd4c5c06fafad7f
           git fetch --no-tags origin "$signer" "$bridge"
           package="$RUNNER_TEMP/neutral-pi-signer-bootstrap"
           mkdir -p "$package/source" "$package/bundles"
@@ -128,18 +128,18 @@ jobs:
               "cloudflare/pi-owner-authority/wrangler.jsonc":"b70e769e369e795526da436df5c3119ab20c314b",
               "cloudflare/pi-owner-authority/package.json":"0517e90b79fec4b9146f9a90f9ca9b45fa9ff18e"}),
             ("reference-maintenance-authority-v1",bridge,{
-              "cloudflare/reference-maintenance-authority/src/index.js":"8c5f8633a335c5348e5f5aac6378a132ac62df5b",
+              "cloudflare/reference-maintenance-authority/src/index.js":"b6b02353e95f270d5f3d01851407a20ecfdbef62",
               "cloudflare/reference-maintenance-authority/src/pve7-grant.mjs":"6ae53632ee22dc461e67c5bbe64a5138bd592a59",
-              "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review.mjs":"bc7ae3512abdef79bf2f9942b8993fb594d363e3",
-              "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-queue.mjs":"83a808683700bc3c8227f8ff17fb10cd28c10551",
-              "cloudflare/reference-maintenance-authority/wrangler.jsonc":"3a83315dcf396afde63809a24ef6f6e39341c322"}),
+              "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review.mjs":"254aca6f65d2c33de538cf68398a742a228a75ec",
+              "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-queue.mjs":"b231956f7a6318eb5cee51db5287c1283f511b22",
+              "cloudflare/reference-maintenance-authority/wrangler.jsonc":"ca199d765da580361d6b2dbd925957e1ef3f896c"}),
             ("reference-release-maintainer-v1",bridge,{
               "cloudflare/reference-release-maintainer/src/index.js":"00d790e5b53bad687eef02821edeceaaec61b143",
               "cloudflare/reference-release-maintainer/src/pi-signer-deploy-bridge.mjs":"7ec41db48fdda50a06c842ea8fa58e40797acc88",
-              "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review.mjs":"bc7ae3512abdef79bf2f9942b8993fb594d363e3",
+              "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review.mjs":"254aca6f65d2c33de538cf68398a742a228a75ec",
               "cloudflare/reference-release-maintainer/wrangler.jsonc":"85aea63d7aeaa5bc6a922e1865cf806ff9cad84a"}),
             ("independent-review-adapter-not-worker",bridge,{
-              "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review.mjs":"bc7ae3512abdef79bf2f9942b8993fb594d363e3",
+              "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review.mjs":"254aca6f65d2c33de538cf68398a742a228a75ec",
               "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review-issuer.mjs":"6d7b3deec4d5219f155156013d0370a16c8a57c0",
               "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review-command.mjs":"ca549e57722c2e734b9ebd4f1d8821ccbb887f7f"})]
           sources=[]
