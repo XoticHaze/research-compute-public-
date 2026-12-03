@@ -63,9 +63,18 @@ async function versionResources(token,version){
   const j=await api(token,PREFIX+"/versions/"+version);
   need(j.id===version&&j.resources?.script_runtime&&j.resources?.script,"pi_signer_version_metadata");
   const res=j.resources, runtime=res.script_runtime;
-  const ex=runtime.exports;
-  need(ex&&Object.keys(ex).length===1&&ex.PiOwnerApprovalState?.type==="durable-object"
-    &&ex.PiOwnerApprovalState.storage==="sqlite"&&(ex.PiOwnerApprovalState.state??"created")==="created","pi_signer_exports_unreviewed");
+  const ex=runtime.exports, readback=ex?.PiSignerMaintenanceReadback;
+  // Separate bootstrap installs this fixed private readback before the recurring
+  // bridge is admitted. The provider describes named entrypoints as Workers.
+  need(ex&&Object.keys(ex).length===2
+    &&Object.hasOwn(ex,"PiOwnerApprovalState")&&Object.hasOwn(ex,"PiSignerMaintenanceReadback")
+    &&ex.PiOwnerApprovalState?.type==="durable-object"&&ex.PiOwnerApprovalState.storage==="sqlite"
+    &&(ex.PiOwnerApprovalState.state??"created")==="created"
+    &&readback?.type==="worker"&&(readback.state===undefined||readback.state==="created")
+    &&Object.keys(readback).every(key=>["type","state","cache"].includes(key))
+    &&(!Object.hasOwn(readback,"cache")||(readback.cache!==null&&typeof readback.cache==="object"
+      &&Object.keys(readback.cache).length===1&&typeof readback.cache.enabled==="boolean")),
+    "pi_signer_exports_unreviewed");
   need(typeof runtime.compatibility_date==="string"&&Array.isArray(runtime.compatibility_flags??[]),"pi_signer_runtime_metadata");
   need(/^[a-f0-9]{64}$/.test(res.script.etag||""),"pi_signer_script_etag_unknown");
   return {bindings:bindingMetadata(res),runtime:Object.fromEntries(["compatibility_date","compatibility_flags","exports","usage_model","limits"].filter(k=>runtime[k]!==undefined&&runtime[k]!==null).map(k=>[k,runtime[k]])),etag:res.script.etag,handlers:res.script.handlers||[]};
