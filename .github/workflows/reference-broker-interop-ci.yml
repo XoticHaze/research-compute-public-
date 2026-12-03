@@ -107,19 +107,27 @@ jobs:
           echo PVE7_EXISTING_NEUTRAL_AUTHORITY_WRANGLER_DRY_RUN=PASS
           echo PVE7_NEUTRAL_PROVIDER_DEPLOYMENT_NOT_ATTEMPTED=1
       - name: Assemble exact three-Worker source-only neutral bridge bootstrap package
-        if: github.event_name == 'pull_request' && github.event.pull_request.number == 2223
+        if: github.event_name == 'pull_request' && (github.event.pull_request.number == 2223 || github.event.pull_request.number == 2227)
+        env:
+          REVIEW_PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           # Existing source-only runner; no provider token, no live operation.
           signer=b1e1d53c3d7523aebb9aeff61fdc48ba7b0b74e8
-          bridge=bc603cfa7fd5340b831896e2afd4c5c06fafad7f
+          # Preserve the original #2223 source package; #2227 gets the corrected
+          # bridge source only. Neither route confers independent provider admission.
+          case "$REVIEW_PR" in
+            2223) bridge=bc603cfa7fd5340b831896e2afd4c5c06fafad7f; maintainer_bridge_blob=7ec41db48fdda50a06c842ea8fa58e40797acc88 ;;
+            2227) bridge=c20fdebbaa89c8ef37bc1f94e3f5370521941cb5; maintainer_bridge_blob=a9635a2b78793eaebf11324328ca02421c0594b5 ;;
+            *) exit 1 ;;
+          esac
           git fetch --no-tags origin "$signer" "$bridge"
           package="$RUNNER_TEMP/neutral-pi-signer-bootstrap"
           mkdir -p "$package/source" "$package/bundles"
-          python - "$package" "$signer" "$bridge" <<'PY'
+          python - "$package" "$signer" "$bridge" "$maintainer_bridge_blob" <<'PY'
           import hashlib, json, pathlib, subprocess, sys
           root=pathlib.Path(sys.argv[1])
-          signer,bridge=sys.argv[2:]
+          signer,bridge,maintainer_bridge_blob=sys.argv[2:]
           groups=[
             ("research-compute-public",signer,{
               "cloudflare/pi-owner-authority/src/index.js":"d864d13797d35fb9ef8a003d7b81fbe6f448d4f2",
@@ -135,7 +143,7 @@ jobs:
               "cloudflare/reference-maintenance-authority/wrangler.jsonc":"ca199d765da580361d6b2dbd925957e1ef3f896c"}),
             ("reference-release-maintainer-v1",bridge,{
               "cloudflare/reference-release-maintainer/src/index.js":"00d790e5b53bad687eef02821edeceaaec61b143",
-              "cloudflare/reference-release-maintainer/src/pi-signer-deploy-bridge.mjs":"7ec41db48fdda50a06c842ea8fa58e40797acc88",
+              "cloudflare/reference-release-maintainer/src/pi-signer-deploy-bridge.mjs":maintainer_bridge_blob,
               "cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review.mjs":"254aca6f65d2c33de538cf68398a742a228a75ec",
               "cloudflare/reference-release-maintainer/wrangler.jsonc":"85aea63d7aeaa5bc6a922e1865cf806ff9cad84a"}),
             ("independent-review-adapter-not-worker",bridge,{
@@ -181,7 +189,7 @@ jobs:
           sha256sum -c SHA256SUMS.txt
           echo NEUTRAL_BRIDGE_BOOTSTRAP_SOURCE_ONLY_PACKAGE=PASS
       - name: Attach inert exact neutral bridge bootstrap package
-        if: github.event_name == 'pull_request' && github.event.pull_request.number == 2223
+        if: github.event_name == 'pull_request' && (github.event.pull_request.number == 2223 || github.event.pull_request.number == 2227)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: neutral-pi-signer-bootstrap-source-only-${{ github.event.pull_request.head.sha }}
