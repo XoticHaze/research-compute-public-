@@ -52,7 +52,7 @@ test("disabled bridge and absent dedicated Editor cannot read broker token or ca
 const priorVersion="11111111-1111-1111-1111-111111111111";
 const stagedVersion="22222222-2222-2222-2222-222222222222";
 const deployment="33333333-3333-3333-3333-333333333333";
-async function fakeStage(exercise,{failPost=false,drift=false}={}){
+async function fakeStage(exercise,{failPost=false,drift=false,mutateExports=()=>{}}={}){
   const raw=Object.fromEntries(FILES.map(n=>[n,new TextEncoder().encode("synthetic module "+n)]));
   const files=Object.fromEntries(await Promise.all(FILES.map(async n=>[n,await sha256(raw[n])])));
   const release={source_sha:"b".repeat(40),files,package_sha256:await sha256(canonical(files))};
@@ -61,7 +61,10 @@ async function fakeStage(exercise,{failPost=false,drift=false}={}){
     {name:"PI_OWNER_SIGNER_ALLOWED_EMAILS",type:"plain_text",text:"fixture@example.invalid"},
     {name:"PI_OWNER_QUEUE_GITHUB_TOKEN",type:"secret_text"},
     {name:"PI_OWNER_ENROLLED_PUB_SHA256",type:"plain_text",text:"a".repeat(64)}];
-  const runtime={compatibility_date:"2026-11-13",compatibility_flags:[],exports:{PiOwnerApprovalState:{type:"durable-object",storage:"sqlite",state:"created"}}};
+  const runtime={compatibility_date:"2026-11-13",compatibility_flags:[],exports:{
+    PiOwnerApprovalState:{type:"durable-object",storage:"sqlite",state:"created"},
+    PiSignerMaintenanceReadback:{type:"worker"}}};
+  mutateExports(runtime.exports);
   let latest=priorVersion, reserved=false, posts=0, terminal=null, tokenReads=0;
   const response=result=>new Response(JSON.stringify({success:true,result}));
   const original=globalThis.fetch;
@@ -150,6 +153,21 @@ test("unapproved preview ingress rejected before reservation or upload",async()=
     await assert.rejects(preparePiSigner(env,release),/ingress_or_schedule_unverified/);
     assert.equal(stats().posts,0);assert.equal(stats().reserved,false);
   },{drift:true});
+});
+
+test("provider export guard denies missing, extra, and wrong-shape private readback before reserving",async()=>{
+  for (const mutateExports of [
+    ex=>{delete ex.PiSignerMaintenanceReadback;},
+    ex=>{ex.Unreviewed={type:"worker"};},
+    ex=>{ex.PiSignerMaintenanceReadback={type:"durable-object",storage:"sqlite"};},
+    ex=>{ex.PiSignerMaintenanceReadback={type:"worker",state:"expecting-transfer"};},
+  ]){
+    await fakeStage(async({env,release,stats})=>{
+      await assert.rejects(preparePiSigner(env,release),/pi_signer_exports_unreviewed/);
+      assert.equal(stats().posts,0);assert.equal(stats().reserved,false);
+      assert.equal(stats().terminal,null);
+    },{mutateExports});
+  }
 });
 
 test("fixed Git queue publishes immutable prepare receipt and refuses changed same-ID proposal",async()=>{
@@ -250,7 +268,9 @@ async function fakeCycle(exercise,{badAfter=false,ambiguous=false,foreign=false}
     {name:"PI_OWNER_QUEUE_GITHUB_TOKEN",type:"secret_text"},
     {name:"PI_OWNER_ENROLLED_PUB_SHA256",type:"plain_text",text:fingerprint},
     {name:"PI_OWNER_SIGNER_ENABLED",type:"plain_text",text:"1"}];
-  const runtime={compatibility_date:"2026-11-13",compatibility_flags:[],exports:{PiOwnerApprovalState:{type:"durable-object",storage:"sqlite",state:"created"}}};
+  const runtime={compatibility_date:"2026-11-13",compatibility_flags:[],exports:{
+    PiOwnerApprovalState:{type:"durable-object",storage:"sqlite",state:"created"},
+    PiSignerMaintenanceReadback:{type:"worker",state:"created",cache:{enabled:false}}}};
   const storage=new FixtureStorage(),ledger=new MaintenanceLedger({storage});
   let activeVersion=versionId(1),latestVersion=activeVersion,activeDeployment=deploymentId(1),nextVersion=1,nextDeployment=1;
   const versions=new Map([[activeVersion,{etag:"a".repeat(64)}]]);
