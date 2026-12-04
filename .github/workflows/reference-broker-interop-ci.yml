@@ -142,3 +142,82 @@ jobs:
             reference-authority-grant.json \
             reference-authority-public.txt \
             reference-authority-grant-expected.json
+
+  paired-signer-bundle:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/neutral-signer-paired-bundle-check-20261204'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 9a02154955abe30a680c7089f8cef73deae91f91
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Compare only the signer runtime under fixed build paths
+        shell: bash
+        env:
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 9a02154955abe30a680c7089f8cef73deae91f91
+          test "$(git rev-parse HEAD^)" = 19b7eac36aef666db0263cba2e52a879266cd71d
+          test "$(git rev-parse HEAD^{tree})" = 0aa0a143979d9ee9c180a9e00c889f8ec632b329
+          config=cloudflare/pi-owner-authority/wrangler.jsonc
+          test "$(git diff --name-only HEAD^ HEAD)" = "$config"
+          root="$(mktemp -d "$RUNNER_TEMP/signer-pair.XXXXXX")"
+          git show HEAD:"$config" > "$root/candidate.jsonc"
+          git show HEAD^:"$config" > "$root/baseline.jsonc"
+          node --input-type=module - "$root" <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { isDeepStrictEqual } from 'node:util';
+          const d=process.argv[2];
+          const before=JSON.parse(readFileSync(d+'/baseline.jsonc'));
+          const after=JSON.parse(readFileSync(d+'/candidate.jsonc'));
+          if(before.workers_dev!==false || after.workers_dev!==true) process.exit(2);
+          if(after.preview_urls!==false || after.keep_vars!==true) process.exit(2);
+          delete before.workers_dev; delete after.workers_dev;
+          if(!isDeepStrictEqual(before,after)) process.exit(2);
+          JS
+          cp "$root/baseline.jsonc" "$config"
+          unset CLOUDFLARE_API_TOKEN CLOUDFLARE_API_KEY CLOUDFLARE_EMAIL CF_API_TOKEN CF_API_KEY CF_EMAIL
+          build() {
+            npx --yes wrangler@4.135.0 deploy --strict --dry-run \
+              --config "$GITHUB_WORKSPACE/$config" --outdir "$root/out" > "$root/build.log" 2>&1
+            test -s "$root/out/index.js"
+          }
+          build
+          mv "$root/out" "$root/baseline-out"
+          cp "$root/candidate.jsonc" "$config"
+          git diff --quiet
+          build
+          mv "$root/out" "$root/candidate-out"
+          mkdir "$root/relocated-cwd"
+          (
+            cd "$root/relocated-cwd"
+            build
+          )
+          mv "$root/out" "$root/relocated-out"
+          node --input-type=module - "$root" <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { createHash } from 'node:crypto';
+          const d=process.argv[2];
+          const read=n=>readFileSync(d+'/'+n+'-out/index.js');
+          const hash=b=>createHash('sha256').update(b).digest('hex');
+          const a=read('baseline'), b=read('candidate'), c=read('relocated');
+          // Classify relocated metadata only. Never normalize the same-path comparison.
+          const sourceAnnotations=x=>x.toString('utf8').split('\n').filter(l=>/^\/\/ (?:[.\/]|src\/|cloudflare\/).*\.(?:js|mjs|ts)$/.test(l));
+          const ignored=x=>x.toString('utf8').split('\n').filter(l=>!sourceAnnotations(x).includes(l)&&!l.startsWith('//# sourceMappingURL=')).join('\n');
+          console.log('PAIRED_SIGNER_BUILD '+JSON.stringify({
+            exactBaseline:hash(a), exactCandidate:hash(b), relocatedCandidate:hash(c),
+            sameByteRuntimeAtSamePath:a.equals(b),
+            movedBuildDirectoryChangedBytes:!b.equals(c),
+            relocatedDifferencesConfinedToSourceAnnotationsAndSourceMapPointer:!b.equals(c)&&ignored(b)===ignored(c),
+            providerMutations:0
+          }));
+          if(!a.equals(b)) process.exitCode=4;
+          JS
