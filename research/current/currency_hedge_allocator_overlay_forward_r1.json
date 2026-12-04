@@ -25,13 +25,13 @@
   },
   "decision_use": "Prospective portfolio-level falsifier: determine whether the replicated developed-ex-US currency hedge improves the actual frozen allocator target beyond both unchanged cash and an equal unhedged developed-ex-US overlay.",
   "elapsed_close_to_close_sessions": 0,
-  "entry_date": null,
+  "entry_date": "2026-10-19",
   "forward_session_clock_semantics": "forward_sessions is legacy inclusive-entry count; elapsed_close_to_close_sessions is the cross-program comparable elapsed clock",
-  "forward_sessions": 0,
-  "generated_at": "2026-12-03T23:16:29.952564+00:00",
-  "latest_common_market_date": null,
-  "market_data_asof": "2026-12-02",
-  "market_sessions_observed_including_entry": 0,
+  "forward_sessions": 1,
+  "generated_at": "2026-12-04T12:30:19.383234+00:00",
+  "latest_common_market_date": "2026-10-19",
+  "market_data_asof": "2026-12-03",
+  "market_sessions_observed_including_entry": 1,
   "positions": {
     "hedged_challenger": {
       "AVDV": 0.1,
@@ -111,9 +111,37 @@
   "registered_at_date": "2026-09-13",
   "schema": "research.currency_hedge_allocator_overlay_forward_r1",
   "scientific_forward_credit": true,
-  "scorecard": null,
+  "scorecard": {
+    "cost_interpretation": {
+      "entry_cost_bps_on_overlay": 25.0,
+      "hypothetical_exit_cost_bps_on_overlay": 25.0,
+      "overlay_notional": 0.05,
+      "portfolio_roundtrip_cost_bps_if_flattened_now": 2.5
+    },
+    "hedged_challenger": {
+      "excess_vs_incumbent_bps": -2.5,
+      "gross_return_bps": 0.0,
+      "net_if_flattened_now_bps": -2.5
+    },
+    "incumbent_return_bps": 0.0,
+    "mechanism_attribution": {
+      "hedged_minus_spy_overlay_bps": 0.0,
+      "hedged_minus_unhedged_bps": 0.0,
+      "portfolio_improvement_and_hedge_edge_both_positive": false
+    },
+    "spy_opportunity_control": {
+      "excess_vs_incumbent_bps": -2.5,
+      "gross_return_bps": 0.0,
+      "net_if_flattened_now_bps": -2.5
+    },
+    "unhedged_matched_control": {
+      "excess_vs_incumbent_bps": -2.5,
+      "gross_return_bps": 0.0,
+      "net_if_flattened_now_bps": -2.5
+    }
+  },
   "source": {
-    "panel_sha256": "a175a85c6ef381547d1edd19bcb20942dc4333aad811a0244146faec90216556",
+    "panel_sha256": "7dd4f9b316b1944a0180db91b2efecae0d2061d104f3703372135fd0d5dbf373",
     "provider": "Yahoo Finance via yfinance; research-only public data",
     "symbols": [
       "AVDV",
@@ -142,5 +170,5 @@
     "frozen_allocator_blob": "c1af1ffa76aeb8db6538f0813721382e88be0151",
     "frozen_allocator_commit": "6a800febaf1232fe77cd377ab28cd70e380fb8e0"
   },
-  "state": "AWAITING_ENTRY_SESSION"
+  "state": "PROSPECTIVE_OPEN"
 }
