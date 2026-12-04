@@ -25,36 +25,5 @@
       "type": "durable-object",
       "storage": "sqlite"
     }
-  },
-  "vars": {
-    "AUTO_APPLY_ENABLED": "0",
-    "PI_SIGNER_DEPLOY_REVIEW_ENABLED": "0",
-    "PI_SIGNER_NATIVE_REVIEW_ENABLED": "0",
-    "PI_SIGNER_NATIVE_REVIEW_KEY_ID": "",
-    "PI_SIGNER_NATIVE_STAGE_CLAIMS_SHA256": "",
-    "PI_SIGNER_NATIVE_PROMOTE_CLAIMS_SHA256": "",
-    "PI_SIGNER_BRIDGE_QUEUE_ENABLED": "0",
-    "PI_SIGNER_DEPLOY_REVIEWER_SPKI_B64": "",
-    "PI_SIGNER_DEPLOY_REVIEWER_SPKI_SHA256": "",
-    "LENNY_RELEASE_SIGNING_ENABLED": "0",
-    "LENNY_APPROVED_GRANT_JSON": "",
-    "LENNY_OWNER_APPROVAL_SHA256": "",
-    "LENNY_EXPECTED_AUTHORITY_KEY_ID": "",
-    "LENNY_EXPECTED_SPKI_SHA256": "",
-    "PVE7_RELEASE_SIGNING_ENABLED": "0",
-    "PVE7_APPROVED_SOURCE_SHA": "",
-    "PVE7_OWNER_APPROVAL_SHA256": "",
-    "PVE7_EXPECTED_AUTHORITY_KEY_ID": "",
-    "PVE7_RELEASE_ID": "",
-    "PVE7_REQUEST_ID": "",
-    "PVE7_NOT_BEFORE": "",
-    "PVE7_EXPIRES_AT": "",
-    "APPROVED_BROKER_SOURCE_SHA": "",
-    "BROKER_PUBLIC_ORIGIN": "https://reference-release-broker-v1.shared-compute-neutral-authorization.workers.dev"
-  },
-  "triggers": {
-    "crons": [
-      "*/15 * * * *"
-    ]
   }
 }
