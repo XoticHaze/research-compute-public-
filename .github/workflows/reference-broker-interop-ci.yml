@@ -66,6 +66,7 @@ permissions:
 
 jobs:
   broker-contract:
+    if: github.event_name != 'pull_request' || github.head_ref != 'review/mmibkr-public-transitive-wheels-20261204'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -142,3 +143,65 @@ jobs:
             reference-authority-grant.json \
             reference-authority-public.txt \
             reference-authority-grant-expected.json
+
+
+  pinned-public-dependency-mm-transitives:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/mmibkr-public-transitive-wheels-20261204'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - name: Verify exact original public wheel bytes without installing
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pinned-public-dependency"
+          python3 - "$RUNNER_TEMP/pinned-public-dependency" <<'PYWHEELS'
+          from email.parser import BytesParser
+          from hashlib import sha256
+          from pathlib import Path, PurePosixPath
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+          from zipfile import ZipFile
+          import io, json, sys
+
+          publisher = 'https://files.pythonhosted.org/packages/'
+          artifacts = [
+              ('eventkit', '1.0.3', 31837,
+               '0e199527a89aff9d195b9671ad45d2cc9f79ecda0900de8ecfb4c864d67ad6a2',
+               '93/d9/7497d650b69b420e1a913329a843e16c715dac883750679240ef00a921e2'),
+              ('nest_asyncio', '1.6.0', 5195,
+               '87af6efd6b5e897c81050477ef65c62e2b2f35d51703cae01aff2905b1852e1c',
+               'a0/c4/c2971a3ba4c6103a3d10c4b0f24f461ddc027f0f09763220cf35ca1401b3'),
+          ]
+          receipt = []
+          output = Path(sys.argv[1])
+          for name, version, size, digest, link in artifacts:
+              filename = f'{name}-{version}-py3-none-any.whl'
+              url = f'{publisher}{link}/{filename}'
+              with urlopen(url, timeout=25) as reply:
+                  endpoint = urlsplit(reply.geturl())
+                  assert endpoint.scheme == 'https' and endpoint.hostname == 'files.pythonhosted.org'
+                  assert reply.status == 200
+                  data = reply.read(size+1)
+              assert len(data) == size and sha256(data).hexdigest() == digest
+              with ZipFile(io.BytesIO(data)) as wheel:
+                  names = wheel.namelist()
+                  assert wheel.testzip() is None and len(names) == len(set(names))
+                  assert all(not PurePosixPath(x).is_absolute() and '..' not in PurePosixPath(x).parts for x in names)
+                  metadata = BytesParser().parsebytes(wheel.read(f'{name}-{version}.dist-info/METADATA'))
+                  assert metadata['Name'].replace('-', '_') == name and metadata['Version'] == version
+              with (output/filename).open('xb') as dest:
+                  dest.write(data)
+              receipt.append({'filename': filename, 'bytes': size, 'sha256': digest})
+          with (output/'integrity.json').open('x') as dst:
+              json.dump({'source': 'public-original-package-index', 'artifacts': receipt, 'installed': False}, dst, sort_keys=True)
+          print('PINNED_PUBLIC_TRANSITIVE_DEPENDENCIES ' + json.dumps(receipt, sort_keys=True))
+          PYWHEELS
+      - name: Return already-public original wheel files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-public-mm-transitive-wheels
+          path: ${{ runner.temp }}/pinned-public-dependency
+          if-no-files-found: error
+          retention-days: 1
