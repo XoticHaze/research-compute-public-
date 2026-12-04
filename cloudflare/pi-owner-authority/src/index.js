@@ -1,3 +1,5 @@
+import { WorkerEntrypoint } from "cloudflare:workers";
+import { scheduledRootPermit } from './scheduled_root_permit.js';
 // Independently administered neutral-account Cloudflare ONLY Pi root authorization service.
 // This script MUST NOT be deployed by GitHub-controlled Worker credentials.
 // No private key is accepted from a request, repository, or caller.
@@ -6,6 +8,9 @@ import {
   canonicalPiJson,
   validatePiCloudRootReleaseApproval,
   validatePiCloudBotRejoinApproval,
+  validatePiHistoryStorageConsent,
+  publishPiStorageConsentGrant,
+  readPiStorageConsentReceipt,
   publishPiOwnerGrant,
   readPiOwnerRootReceipt,
   publishPiRootReleaseGrant,
@@ -88,6 +93,14 @@ async function status(env) {
     initialized:raw.initialized===true,
     enrolled:raw.enrolled===true,
     public_key_sha256:typeof raw.public_key_sha256==='string'?raw.public_key_sha256:null,
+    // Public trust anchor only; the status endpoint already requires Access.
+    // Recover the existing key without rotation if initial response was lost.
+    public_key_pem:typeof raw.public_key_pem==='string'?raw.public_key_pem:null,
+    scheduled_root_enabled:flag(env.PI_OWNER_SCHEDULED_ROOT_ENABLED),
+    independent_release_issuer_configured:raw.independent_release_issuer_configured===true,
+    independent_release_issuer_fingerprint:raw.independent_release_issuer_fingerprint||null,
+    issuer_owner_enrollment_enabled:raw.issuer_owner_enrollment_enabled===true,
+    bootstrap_permit_configured:Boolean(env.PI_OWNER_SCHEDULED_ROOT_PERMIT),
     queue_configured:Boolean(env.PI_OWNER_QUEUE_GITHUB_TOKEN),
     root_public_fingerprint_configured:SHA256.test(String(env.PI_OWNER_ENROLLED_PUB_SHA256||'')),
     isolated_cloudflare_signer_enabled:flag(env.PI_OWNER_SIGNER_ENABLED),
@@ -95,6 +108,7 @@ async function status(env) {
     root_enroll_enabled:flag(env.PI_OWNER_FIRST_ENROLL_ENABLED),
     normal_release_enabled:flag(env.PI_OWNER_NORMAL_RELEASE_ENABLED),
     bot_rejoin_enabled:flag(env.PI_OWNER_BOT_REJOIN_ENABLED),
+    history_storage_enabled:flag(env.PI_OWNER_HISTORY_STORAGE_ENABLED),
   };
 }
 function unsignedGrant(request) {
@@ -103,6 +117,20 @@ function unsignedGrant(request) {
     request_id:request.request_id,
     source_sha:request.source_sha,
     expected_release:request.expected_release,
+    expires_at:request.expires_at,
+  };
+}
+
+function unsignedHistoryStorageGrant(request) {
+  return {
+    schema:'commandcenter.pi.history_storage_grant.v1',
+    node_id:'cc-pi4',
+    request_id:request.request_id,
+    action:request.action,
+    expected_release:request.expected_release,
+    helper_git_blob:request.helper_git_blob,
+    scope:'LOSSLESS_IDENTICAL_27A_27B_ONLY',
+    created_at:request.created_at,
     expires_at:request.expires_at,
   };
 }
@@ -123,6 +151,30 @@ function unsignedRejoinGrant(request) {
     new_live_authority_granted:false,
   };
 }
+async function readPendingHistoryStorage(env) {
+  // This proposal is NONEXECUTING, read from exactly one existing CC inbox path.
+  const token=String(env.PI_OWNER_QUEUE_GITHUB_TOKEN||'');
+  if(token.length<20) throw Error('pi_owner_queue_credential_missing');
+  const remote=await fetch('https://api.github.com/repos/XoticHaze/CommandCenter-gate-control/'
+    +'contents/pi-node/storage-consent-proposal.json?ref=pi-node-inbox',
+    {headers:{authorization:'Bearer '+token,accept:'application/vnd.github+json',
+       'x-github-api-version':'2022-11-28'},redirect:'manual'});
+  if(!remote.ok) throw Error('pi_owner_storage_proposal_unavailable');
+  const file=await remote.json();
+  if(!/^[a-f0-9]{40}$/.test(String(file?.sha||''))
+      || file.encoding!=='base64'||!Number.isInteger(file.size)
+      || file.size<1||file.size>2048||typeof file.content!=='string'){
+    throw Error('pi_owner_storage_proposal_invalid');
+  }
+  const raw=atob(file.content.replace(/\s/g,''));
+  if(raw.length>2048) throw Error('pi_owner_storage_proposal_oversize');
+  const request=JSON.parse(raw);
+  await validatePiHistoryStorageConsent(unsignedHistoryStorageGrant(request),request);
+  return {schema:'commandcenter.pi.history_storage_proposal.v1',
+    request,review_only:true,cloudflare_signature_issued:false,
+    root_consent_installed:false};
+}
+
 async function readPendingBotRejoin(env) {
   const token=String(env.PI_OWNER_QUEUE_GITHUB_TOKEN||'');
   if(token.length<20) throw Error('pi_owner_queue_credential_missing');
@@ -130,7 +182,7 @@ async function readPendingBotRejoin(env) {
     'https://api.github.com/repos/XoticHaze/CommandCenter-gate-control/'
       +'contents/pi-node/bot-rejoin-proposal.json?ref=pi-node-inbox',
     {headers:{authorization:'Bearer '+token,accept:'application/vnd.github+json',
-      'x-github-api-version':'2022-11-28'},redirect:'manual'});
+      'x-github-api-version':'2022-11-28','user-agent':'commandcenter-pi-owner-authority-v1'},redirect:'manual'});
   if(!remote.ok) throw Error('pi_owner_pending_rejoin_unavailable');
   const file=await remote.json();
   if(!/^[a-f0-9]{40}$/.test(String(file?.sha||''))
@@ -144,6 +196,21 @@ async function readPendingBotRejoin(env) {
   return {schema:'commandcenter.pi.pending_bot_rejoin_review.v1',
     request,review_only:true,cloudflare_signature_issued:false};
 }
+async function readIndependentPermit(env) {
+  const token=String(env.PI_OWNER_QUEUE_GITHUB_TOKEN||'');
+  if(token.length<20) throw Error('pi_owner_queue_credential_missing');
+  const url='https://api.github.com/repos/XoticHaze/CommandCenter-gate-control/contents/pi-node/root-release-permit.json?ref=pi-node-inbox';
+  const remote=await fetch(url,{headers:{authorization:'Bearer '+token,accept:'application/vnd.github+json',
+    'x-github-api-version':'2022-11-28','user-agent':'commandcenter-pi-owner-authority-v1'},redirect:'manual'});
+  if(!remote.ok) throw Error('independent_permit_unavailable');
+  const file=await remote.json();
+  if(!/^[a-f0-9]{40}$/.test(String(file?.sha||''))||file.encoding!=='base64'
+      ||!Number.isInteger(file.size)||file.size<1||file.size>2048||typeof file.content!=='string')
+    throw Error('independent_permit_file_invalid');
+  const raw=atob(file.content.replace(/\s/g,''));
+  if(raw.length>2048||raw.length!==file.size) throw Error('independent_permit_file_invalid');
+  return JSON.parse(raw);
+}
 async function readPendingCCRootRelease(env) {
   // Fixed private Git transport, not arbitrary repository/path/URL input.
   // The owner sees the current pending proposal and must explicitly review it.
@@ -153,7 +220,7 @@ async function readPendingCCRootRelease(env) {
     +'contents/pi-node/root-release-proposal.json?ref=pi-node-inbox';
   const remote=await fetch(url,{
     headers:{authorization:'Bearer '+token,accept:'application/vnd.github+json',
-      'x-github-api-version':'2022-11-28'},redirect:'manual',
+      'x-github-api-version':'2022-11-28','user-agent':'commandcenter-pi-owner-authority-v1'},redirect:'manual',
   });
   if(!remote.ok) throw Error('pi_owner_pending_release_unavailable');
   const file=await remote.json();
@@ -175,7 +242,7 @@ const page=`<!doctype html><html lang="en"><head><meta charset="utf-8">
 section{border:1px solid #455872;border-radius:10px;padding:1rem;margin:1rem 0}
 textarea,input{box-sizing:border-box;width:100%;padding:.6rem;color:#fff;background:#192a3c;border:1px solid #8ba5c9}
 textarea{height:9rem}button{margin:.5rem 0;padding:.7rem 1rem}
-pre{white-space:pre-wrap;overflow-wrap:anywhere}small{color:#aebed0}</style></head><body>
+pre,dl{white-space:pre-wrap;overflow-wrap:anywhere}small{color:#aebed0}dt{font-weight:bold}dd{margin:0 0 .65rem}a{color:#a9d4ff}</style></head><body>
 <h1>Cloudflare primary Pi root release</h1>
 <p>This is the separately protected Cloudflare owner signer. Each request binds one source SHA,
 one installed predecessor, expiry and request ID. Pi root independently verifies before installation.</p>
@@ -189,14 +256,24 @@ one installed predecessor, expiry and request ID. Pi root independently verifies
 <label>Pi-verified public SPKI SHA-256</label><input id="key-fp">
 <label>Activation code</label><input id="enroll-code" type="password" autocomplete="off">
 <button id="enroll">Acknowledge verified root enrollment</button></section>
+<section><h2>Independent machine issuer admission</h2>
+<p>One-time enrollment of a separately operated, reviewed release issuer. Public key only. Do not enter private keys or accept a key supplied by a Git proposal. Revocation stops subsequent issuance; a previously issued permit may remain valid until expiry.</p>
+<label>Independently verified issuer SPKI (base64)</label><input id="issuer-spki" autocomplete="off">
+<label>Independently verified SHA-256 fingerprint</label><input id="issuer-fp" autocomplete="off">
+<p><label><input id="issuer-confirm" type="checkbox" style="width:auto">I independently verified the issuer identity, protected key custody and review scope.</label></p>
+<button id="issuer-admit">Admit exact issuer</button>
+<p><label><input id="issuer-revoke-confirm" type="checkbox" style="width:auto">Revoke the exact fingerprint above.</label></p>
+<button id="issuer-revoke">Revoke issuer</button><pre id="issuer-result"></pre></section>
 <section><h2>Approve exact root release</h2>
 <button id="load-proposal">Load non-executing root release proposal</button>
-<label>Exact fresh typed pi.release.apply request JSON</label><textarea id="request" spellcheck="false"></textarea>
+<dl id="release-summary" hidden aria-label="Release to review"></dl>
+<label for="request">Exact pi.release.apply request JSON</label><textarea id="request" spellcheck="false"></textarea>
 <p><label><input id="approved" type="checkbox" style="width:auto">
 I reviewed this exact source SHA, installed predecessor, expiry and request ID.</label></p>
-<button id="approve">Cloudflare-sign and dispatch once</button>
+<p id="root-freshness">Load or enter the exact request to see its expiry.</p>
+<button id="approve" disabled>Cloudflare-sign and dispatch once</button>
 <label>Request ID for receipt</label><input id="rid"><button id="receipt">Check root receipt</button>
-<pre id="result"></pre></section>
+<pre id="result" role="status" aria-live="polite"></pre></section>
 <section><h2>Bot-only namespace rejoin (no Gateway restart)</h2>
 <p>The Pi already has a bounded rejoin operation. This signs only the exact existing
 bot restart, retains the image, mounts and Gateway, and grants no live-order authority.</p>
@@ -204,66 +281,209 @@ bot restart, retains the image, mounts and Gateway, and grants no live-order aut
 <label>Exact fresh pi.bot.rejoin_existing request JSON</label><textarea id="rejoin-request" spellcheck="false"></textarea>
 <p><label><input id="rejoin-approved" type="checkbox" style="width:auto">
 I approve only this exact existing bot restart, not Gateway restart or trading authority.</label></p>
-<button id="approve-rejoin">Sign and dispatch bot-only rejoin once</button>
+<p id="rejoin-freshness">Load or enter the exact request to see its expiry.</p>
+<button id="approve-rejoin" disabled>Sign and dispatch bot-only rejoin once</button>
 <label>Rejoin request ID for receipt</label><input id="rejoin-rid">
 <button id="rejoin-receipt">Check bot rejoin receipt</button>
-<pre id="rejoin-result"></pre></section>
+<pre id="rejoin-result" role="status" aria-live="polite"></pre></section>
+
+<section><h2>Lossless history storage consent (separately owner-approved)</h2>
+<p>Exact apply or revoke of identical 14TH27A/27B history-maintenance consent; no immediate sweep, protected release or live trading. Revocation stops new batches, but does not interrupt an already admitted batch. Disabled unless independently enabled.</p>
+<button id="load-storage">Load non-executing consent proposal</button>
+<label>Exact fresh typed request</label><textarea id="storage-request" spellcheck="false"></textarea>
+<p><label><input id="storage-approved" type="checkbox" style="width:auto"> I approve this exact apply or revoke action, installed release, helper, lossless scope and expiry.</label></p>
+<p id="storage-freshness">Load or enter the exact request to see its expiry.</p>
+<button id="approve-storage" disabled>Sign and dispatch exact history consent action</button>
+<label>Storage request ID</label><input id="storage-rid">
+<button id="storage-receipt">Check root consent receipt</button>
+<pre id="storage-result" role="status" aria-live="polite"></pre></section>
 <script src="/owner.js" defer></script></body></html>`;
 const client=`const $=x=>document.getElementById(x);
 async function api(path,doc){
  const opt=doc===undefined?{}:{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(doc)};
- const res=await fetch('/api/'+path,{...opt,credentials:'same-origin'}),obj=await res.json();
- if(!res.ok)throw Error(obj.error||'HTTP '+res.status);
+ const res=await fetch('/api/'+path,{...opt,credentials:'same-origin'});
+ let obj;
+ try { obj=await res.json(); } catch { throw Error('Expected JSON but received another response (HTTP '+res.status+'). Reopen the Operator UI in the same browser and check your sign-in.'); }
+ if(!res.ok){const error=Error(obj?.error||'HTTP '+res.status);error.serverCode=obj?.error;throw error;}
  return obj;
 }
-async function show(fn){try{$('result').textContent=JSON.stringify(await fn(),null,2)}
-catch(e){$('result').textContent='Denied: '+e.message}}
+async function show(fn,target='result',step='Owner action'){
+ const out=$(target);
+ out.textContent=step+'…';
+ try{out.textContent=step+': '+JSON.stringify(await fn(),null,2)}
+ catch(e){out.textContent=step+' failed: '+e.message}
+}
+function showRootReview(req){
+ const summary=$('release-summary');
+ summary.replaceChildren();
+ summary.hidden=!req;
+ if(!req)return;
+ function row(label,value,href){
+  const title=document.createElement('dt'), detail=document.createElement('dd');
+  title.textContent=label;
+  if(href){
+   const link=document.createElement('a');
+   link.href=href; link.target='_blank'; link.rel='noopener noreferrer'; link.textContent=value;
+   detail.append(link);
+  }else{detail.textContent=value;}
+  summary.append(title,detail);
+ }
+ row('Operation',req.action);
+ row('Target Pi',req.node_id);
+ row('Source repository',req.source_repo);
+ const fixedRepo=req.source_repo==='XoticHaze/CommandCenter';
+ const exactSha=typeof req.source_sha==='string' && /^[a-f0-9]{40}$/.test(req.source_sha);
+ row('Exact source commit',req.source_sha,fixedRepo&&exactSha?'https://github.com/XoticHaze/CommandCenter/commit/'+req.source_sha:null);
+ row('Required installed predecessor',req.expected_release);
+ const digest=/^ccpi2-([a-f0-9]{64})-[a-f0-9]{16}$/.exec(req.request_id);
+ if(digest)row('Artifact manifest SHA-256 (bound in the request ID)',digest[1]);
+ row('Expires',req.expires_at);
+ row('Exact request ID',req.request_id);
+}
 async function refresh(){try{$('status').textContent=JSON.stringify(await api('status'),null,2)}
-catch(e){$('status').textContent='Denied: '+e.message}}
+catch(e){$('status').textContent='Read signer status failed: '+e.message}}
 $('refresh').onclick=refresh;
-$('initialize').onclick=()=>show(async()=>{const code=$('activation').value;$('activation').value='';
-return api('initialize',{activation_code:code,confirm_first_issue:true})});
-$('enroll').onclick=()=>show(async()=>{const code=$('enroll-code').value;$('enroll-code').value='';
-return api('enroll',{activation_code:code,pi_enrolled_public_key_sha256:$('key-fp').value.trim(),confirm_independently_enrolled_on_pi:true})});
-$('load-proposal').onclick=()=>show(async()=>{
-  const proposal=await api('proposal');
-  $('request').value=JSON.stringify(proposal.request,null,2);
-  $('rid').value=proposal.request.request_id;
-  $('approved').checked=false;
-  return proposal;
-});
-$('approve').onclick=()=>show(async()=>{if(!$('approved').checked)throw Error('Exact owner review required');
-const request=JSON.parse($('request').value),res=await api('approve-root',{request,approve_exact_release:true});
-$('rid').value=request.request_id;$('approved').checked=false;return res});
-$('receipt').onclick=()=>show(()=>api('receipt?request_id='+encodeURIComponent($('rid').value.trim())));
-
-$('load-rejoin').onclick=()=>show(async()=>{
- const proposal=await api('rejoin-proposal');
- $('rejoin-request').value=JSON.stringify(proposal.request,null,2);
- $('rejoin-rid').value=proposal.request.request_id;
- $('rejoin-approved').checked=false;
- return proposal;
-});
-$('approve-rejoin').onclick=async()=>{
+async function issuerAction(admit){
  try{
-  if(!$('rejoin-approved').checked)throw Error('Exact bot-only rejoin review required');
-  const request=JSON.parse($('rejoin-request').value);
-  const result=await api('approve-rejoin',{request,approve_exact_bot_rejoin:true});
-  $('rejoin-rid').value=request.request_id;
-  $('rejoin-approved').checked=false;
-  $('rejoin-result').textContent=JSON.stringify(result,null,2);
- }catch(e){$('rejoin-result').textContent='Denied: '+e.message}
-};
-$('rejoin-receipt').onclick=async()=>{
- try{$('rejoin-result').textContent=JSON.stringify(
-  await api('rejoin-receipt?request_id='+encodeURIComponent($('rejoin-rid').value.trim())),null,2)}
- catch(e){$('rejoin-result').textContent='Denied: '+e.message}
-};
+  if(!$(admit?'issuer-confirm':'issuer-revoke-confirm').checked)throw Error('Explicit independent review required');
+  const sha256=$('issuer-fp').value.trim();
+  const result=await api(admit?'admit-issuer':'revoke-issuer',admit?{spki_b64:$('issuer-spki').value.trim(),sha256,confirm_independent_custody:true}:{sha256,confirm_revoke:true});
+  $('issuer-result').textContent=JSON.stringify(result,null,2);
+  $('issuer-confirm').checked=false;$('issuer-revoke-confirm').checked=false;await refresh();
+ }catch(e){$('issuer-result').textContent=(admit?'Admit existing issuer':'Revoke existing issuer')+' failed: '+e.message}
+}
+$('issuer-admit').onclick=()=>issuerAction(true);
+$('issuer-revoke').onclick=()=>issuerAction(false);
+$('initialize').onclick=()=>show(async()=>{const code=$('activation').value;$('activation').value='';
+return api('initialize',{activation_code:code,confirm_first_issue:true})},'result','Initialize signer');
+$('enroll').onclick=()=>show(async()=>{const code=$('enroll-code').value;$('enroll-code').value='';
+return api('enroll',{activation_code:code,pi_enrolled_public_key_sha256:$('key-fp').value.trim(),confirm_independently_enrolled_on_pi:true})},'result','Enroll signer');
+function bindReview(cfg){
+ const input=$(cfg.input), checkbox=$(cfg.checkbox), submit=$(cfg.submit), load=$(cfg.load);
+ const output=$(cfg.output), freshness=$(cfg.freshness), receipt=$(cfg.receiptId), checkReceipt=$(cfg.receiptButton);
+ let busy=false, rejected=null;
+ const parse=()=>{try{return JSON.parse(input.value)}catch{return null}};
+ function localState(req){
+  if(!req)return ['empty','Load or enter an exact '+cfg.operation+' request.'];
+  const expiry=typeof req.expires_at==='string'?Date.parse(req.expires_at):NaN;
+  if(!Number.isFinite(expiry))return ['invalid','Invalid expiry. Load a fresh '+cfg.operation+' proposal.'];
+  const remaining=expiry-Date.now(), at=new Date(expiry).toISOString();
+  if(remaining<=0)return ['expired','Expired at '+at+'. Prepare and load a fresh '+cfg.operation+' proposal; do not replay this one.'];
+  if(rejected===req.request_id)return ['rejected','Signer rejected freshness. Load a fresh '+cfg.operation+' proposal; do not replay this one.'];
+  const seconds=Math.ceil(remaining/1000);
+  return ['fresh','Expires '+at+' · about '+Math.floor(seconds/60)+'m '+(seconds%60)+'s left (browser clock; signer decides).'];
+ }
+ function sync(){
+  const req=parse(), [state,message]=localState(req);
+  if(freshness.textContent!==message)freshness.textContent=message;
+  if(state!=='fresh')checkbox.checked=false;
+  submit.disabled=busy||state!=='fresh'||!checkbox.checked;
+  checkbox.disabled=busy||state!=='fresh';
+  input.disabled=busy;
+  load.disabled=busy;
+  checkReceipt.disabled=busy;
+ }
+ function errorText(e){
+  if(e.serverCode!==cfg.stale)return e.message;
+  return e.serverCode+'. The signer rejected this proposal\\'s freshness. Prepare and load a fresh '+cfg.operation+' proposal; do not replay this one.';
+ }
+ input.oninput=()=>{
+  checkbox.checked=false;
+  if(cfg.summary)showRootReview(parse());
+  sync();
+ };
+ checkbox.onchange=sync;
+ load.onclick=async()=>{
+  if(busy)return;
+  busy=true;checkbox.checked=false;input.value='';receipt.value='';
+  if(cfg.summary)showRootReview(null);
+  sync();
+  output.textContent='Load '+cfg.operation+'…';
+  try{
+   const proposal=await api(cfg.proposal);
+   if(!proposal?.request||typeof proposal.request.request_id!=='string')throw Error('No exact request was returned.');
+   input.value=JSON.stringify(proposal.request,null,2);
+   receipt.value=proposal.request.request_id;
+   if(cfg.summary)showRootReview(proposal.request);
+   const [state,message]=localState(proposal.request);
+   output.textContent=state==='fresh'?'Loaded for review only. Nothing has been signed or dispatched.':message;
+  }catch(e){output.textContent='Load '+cfg.operation+' failed: '+errorText(e)}
+  finally{busy=false;sync()}
+ };
+ submit.onclick=async()=>{
+  if(busy)return;
+  const req=parse(),[state,message]=localState(req);
+  if(state!=='fresh'){sync();output.textContent='Sign and dispatch '+cfg.operation+' blocked: '+message;return;}
+  if(!checkbox.checked){output.textContent='Sign and dispatch '+cfg.operation+' blocked: Exact owner review required.';return;}
+  receipt.value=req.request_id;
+  busy=true;checkbox.checked=false;sync();
+  await show(async()=>{
+   try{return await api(cfg.approve,{request:req,[cfg.confirm]:true})}
+   catch(e){
+    if(e.serverCode===cfg.stale){rejected=req.request_id;throw Error(errorText(e))}
+    throw Error(e.message+' Check this request\\'s receipt before trying again; a missing response does not prove nothing was dispatched.');
+   }
+  },cfg.output,'Sign and dispatch '+cfg.operation);
+  busy=false;sync();
+ };
+ checkReceipt.onclick=async()=>{
+  if(busy)return;
+  busy=true;sync();
+  await show(()=>api(cfg.receipt+'?request_id='+encodeURIComponent(receipt.value.trim())),cfg.output,cfg.receiptLabel);
+  busy=false;sync();
+ };
+ sync();
+ return sync;
+}
+const refreshReview=[
+ bindReview({operation:'root release',input:'request',checkbox:'approved',submit:'approve',load:'load-proposal',
+  output:'result',freshness:'root-freshness',receiptId:'rid',receiptButton:'receipt',
+  receiptLabel:'Check native root receipt',receipt:'receipt',proposal:'proposal',approve:'approve-root',
+  confirm:'approve_exact_release',stale:'pi_owner_cloud_root_release_not_fresh',summary:true}),
+ bindReview({operation:'bot-only rejoin',input:'rejoin-request',checkbox:'rejoin-approved',submit:'approve-rejoin',load:'load-rejoin',
+  output:'rejoin-result',freshness:'rejoin-freshness',receiptId:'rejoin-rid',receiptButton:'rejoin-receipt',
+  receiptLabel:'Check native bot-only rejoin receipt',receipt:'rejoin-receipt',proposal:'rejoin-proposal',approve:'approve-rejoin',
+  confirm:'approve_exact_bot_rejoin',stale:'pi_owner_cloud_bot_rejoin_not_fresh'}),
+ bindReview({operation:'history storage consent',input:'storage-request',checkbox:'storage-approved',submit:'approve-storage',load:'load-storage',
+  output:'storage-result',freshness:'storage-freshness',receiptId:'storage-rid',receiptButton:'storage-receipt',
+  receiptLabel:'Check native history storage consent receipt',receipt:'storage-receipt',proposal:'storage-proposal',approve:'approve-storage',
+  confirm:'approve_exact_storage_consent',stale:'pi_owner_history_storage_expired_or_overlong'})
+];
+if(typeof window!=='undefined')window.setInterval(()=>refreshReview.forEach(sync=>sync()),1000);
 refresh();`;
 const noStore={headers:{'content-type':'text/html; charset=utf-8','cache-control':'private, no-store',
 'x-content-type-options':'nosniff','referrer-policy':'no-referrer',
 'content-security-policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"}};
 export default {
+  async scheduled(controller,env,ctx) {
+    // No HTTP route, caller-supplied identity or arbitrary root scope.
+    // Cloudflare-owned cron consumes one pre-admitted exact source permit.
+    if (!flag(env.PI_OWNER_SCHEDULED_ROOT_ENABLED)) return;
+    try {
+      const proposal=await readPendingCCRootRelease(env);
+      const request=proposal.request;
+      const permitEnvelope=env.PI_OWNER_SCHEDULED_ROOT_PERMIT ? null : await readIndependentPermit(env);
+      // Static bootstrap and pre-bound issuer remain verified at both layers.
+      // A later owner-enrolled issuer lives only in protected DO storage; the DO
+      // validates that signature and checks its revision during atomic issuance.
+      if(permitEnvelope===null||env.PI_OWNER_RELEASE_ISSUER_SPKI_B64||env.PI_OWNER_RELEASE_ISSUER_SHA256)
+        await scheduledRootPermit(env,request,permitEnvelope);
+      const approval=unsignedGrant(request);
+      await validatePiCloudRootReleaseApproval(approval,request);
+      const issued=await doRequest(env,'POST','/sign-scheduled-root',{
+        kind:'root_release',request,approval,permit_envelope:permitEnvelope,
+      });
+      const dispatched=await publishPiRootReleaseGrant(env,request,issued.signed_grant,true);
+      // Only public-safe immutable transport metadata; never key/signature/body.
+      console.log(JSON.stringify({event:'scheduled_root_grant_dispatched',
+        request_id:dispatched.request_id,
+        recovered_exact_same_id:dispatched.recovered_exact_same_id}));
+    } catch {
+      // Missing/expired proposals and consumed permits are normal quiet polls.
+      // The actual root outbox remains the only terminal execution receipt.
+      console.log('scheduled_root_no_dispatch');
+    }
+  },
   async fetch(request,env,ctx) {
     let identity;
     try { identity=await owner(request,env,ctx); }
@@ -279,6 +499,10 @@ export default {
         return response(await readPendingCCRootRelease(env));
       if (request.method==='GET' && url.pathname==='/api/rejoin-proposal')
         return response(await readPendingBotRejoin(env));
+      if (request.method==='GET' && url.pathname==='/api/storage-proposal')
+        return response(await readPendingHistoryStorage(env));
+      if (request.method==='GET' && url.pathname==='/api/storage-receipt')
+        return response(await readPiStorageConsentReceipt(env,url.searchParams.get('request_id')));
       if (request.method==='GET' && url.pathname==='/api/rejoin-receipt') {
         return response(await readPiOwnerRootReceipt(env,url.searchParams.get('request_id')));
       }
@@ -289,6 +513,13 @@ export default {
       if (request.method!=='POST') return response({error:'unsupported_owner_route'},404);
       requireBrowser(request);
       const input=await body(request);
+      if (url.pathname==='/api/admit-issuer'||url.pathname==='/api/revoke-issuer') {
+        if(!flag(env.PI_OWNER_ISSUER_OWNER_ENROLL_ENABLED)||env.PI_OWNER_SCHEDULED_ROOT_PERMIT)
+          throw Error('independent_issuer_enrollment_not_admitted');
+        const admit=url.pathname==='/api/admit-issuer';
+        strict(input,admit?['spki_b64','sha256','confirm_independent_custody']:['sha256','confirm_revoke']);
+        return response(await doRequest(env,'POST',admit?'/admit-issuer':'/revoke-issuer',{...input,operator:identity}));
+      }
       if (url.pathname==='/api/initialize') {
         strict(input,['activation_code','confirm_first_issue']);
         if (!flag(env.PI_OWNER_FIRST_ISSUE_ENABLED)
@@ -305,6 +536,31 @@ export default {
             || input.confirm_independently_enrolled_on_pi!==true)
           throw Error('independent_root_enrollment_required');
         return response(await doRequest(env,'POST','/enroll',{...input,operator:identity}),201);
+      }
+      if (url.pathname==='/api/approve-storage') {
+        strict(input,['request','approve_exact_storage_consent']);
+        if (!flag(env.PI_OWNER_HISTORY_STORAGE_ENABLED)
+            || !flag(env.PI_OWNER_SIGNER_ENABLED)
+            || input.approve_exact_storage_consent!==true) {
+          throw Error('cloudflare_history_storage_not_admitted');
+        }
+        // Owner may approve ONLY the exact separate, nonexecuting CC proposal.
+        // A hand-edited browser request or changed proposal must not obtain a
+        // signer grant without the established review/publish stage.
+        const staged=await readPendingHistoryStorage(env);
+        if(canonicalPiJson(staged.request)!==canonicalPiJson(input.request)) {
+          throw Error('pi_owner_history_storage_proposal_mismatch');
+        }
+        const approval=unsignedHistoryStorageGrant(input.request||{});
+        await validatePiHistoryStorageConsent(approval,input.request);
+        const issued=await doRequest(env,'POST','/sign',{
+          kind:'history_storage',request:input.request,approval,
+          approve_exact_storage_consent:true,operator:identity,
+        });
+        const dispatched=await publishPiStorageConsentGrant(
+          env,input.request,issued.signed_grant);
+        return response({...dispatched,cloudflare_signature_issued:true,
+          root_execution_verified:false,maintenance_batch_verified:false},202);
       }
       if (url.pathname==='/api/approve-rejoin') {
         strict(input,['request','approve_exact_bot_rejoin']);
@@ -348,3 +604,34 @@ export default {
     }
   },
 };
+
+ 
+// Private named Service Binding only. Does not inherit owner Access identity,
+// issue grants, accept a caller-selected operation, or expose a public route.
+// The independently admitted neutral maintainer may verify signer continuity
+// without retaining a human session. Public owner UI remains unchanged.
+export class PiSignerMaintenanceReadback extends WorkerEntrypoint {
+  async fetch(){return response({error:"not_found"},404);}
+  async inspect(){
+    const s=await status(this.env);
+    return {
+      schema:"commandcenter.neutral.pi_signer_runtime_identity.v1",
+      initialized:s.initialized===true,enrolled:s.enrolled===true,
+      public_key_sha256:SHA256.test(s.public_key_sha256||"")?s.public_key_sha256:null,
+      root_public_key_matches_enrolled_pin:SHA256.test(s.public_key_sha256||"")
+        && s.public_key_sha256===this.env.PI_OWNER_ENROLLED_PUB_SHA256,
+      queue_configured:s.queue_configured===true,
+      isolated_cloudflare_signer_enabled:s.isolated_cloudflare_signer_enabled===true,
+      first_issue_enabled:s.first_issue_enabled===true,
+      root_enroll_enabled:s.root_enroll_enabled===true,
+      normal_release_enabled:s.normal_release_enabled===true,
+      bot_rejoin_enabled:s.bot_rejoin_enabled===true,
+      scheduled_root_enabled:s.scheduled_root_enabled===true,
+      history_storage_enabled:s.history_storage_enabled===true,
+      independent_release_issuer_configured:s.independent_release_issuer_configured===true,
+      issuer_owner_enrollment_enabled:s.issuer_owner_enrollment_enabled===true,
+      bootstrap_permit_configured:s.bootstrap_permit_configured===true,
+      public_ingress_authorized:false,root_authority_granted:false,secret_material_included:false
+    };
+  }
+}

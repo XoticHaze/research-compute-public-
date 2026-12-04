@@ -1,7 +1,11 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { verifyReview as verifyPiSignerReview, issueNativeReview, verifyNativeReview, NATIVE_REVIEW_SCHEMA } from "./pi-signer-deploy-review.mjs";
+import { pollPiSignerDeploymentQueue } from "./pi-signer-deploy-queue.mjs";
 import { buildOwnerApprovedPve7Grant, validatePve7SigningRequest,
          pve7Payload, validatePve7IssuedEnvelope,
          PVE7_ENVELOPE, PVE7_SIG_FORMAT } from "./pve7-grant.mjs";
+import { buildOwnerApprovedLennyGrant, validateLennySigningRequest, lennyPayload,
+         lennySpki, validateLennyIssuedEnvelope, LENNY_ENVELOPE } from "./lenny-grant.mjs";
 const TARGET_WORKER = "reference-release-broker-v1";
 const SOURCE_REPOSITORY = "XoticHaze/research-compute-public-";
 const SOURCE_PREFIX = "cloudflare/reference-release-broker/src/";
@@ -215,6 +219,54 @@ export class AuthorityState {
         return result;
       });
       return json(envelope);
+    }
+    // Only the private authority DO receives these requests. Exact owner pins,
+    // separate stage/promote scope and the enrolled existing key are mandatory.
+    if (request.method === "POST" && url.pathname === "/pi-signer-native-sign") {
+      const intent=await request.json().catch(()=>null);
+      return json(await issueNativeReview(this.env,intent,this.key.key_id,
+        await this.importPrivate(),this.state.storage));
+    }
+    if (request.method === "POST" && url.pathname === "/pi-signer-native-verify") {
+      const wrapper=await request.json().catch(()=>null);
+      return json(await verifyNativeReview(this.env,wrapper,this.key.key_id,
+        await this.importPublic(),this.state.storage));
+    }
+    // Reuse the existing independent key only for an exact owner-pinned
+    // release grant. No public ingress or request-provided release scope.
+    if (request.method === "POST" && url.pathname === "/lenny-sign") {
+      const candidate = await request.json().catch(() => null);
+      const approved = validateLennySigningRequest(candidate, this.env);
+      if (approved.signer_key_id !== this.key.key_id ||
+          await sha256Hex(lennySpki(b64ToBytes(this.key.public_b64))) !== approved.spki_sha256) {
+        throw new Error("lenny_owner_key_not_enrolled");
+      }
+      const payload = lennyPayload(approved.grant);
+      const payloadSha = await sha256Hex(payload);
+      const slot = "lenny_release_grant:" + approved.grant.job_id;
+      const signature = new Uint8Array(await crypto.subtle.sign(
+        {name:"ECDSA",hash:"SHA-256"}, await this.importPrivate(), payload));
+      if (signature.length !== 64) throw new Error("lenny_signature_format");
+      const result = {
+        schema:LENNY_ENVELOPE,job_id:approved.grant.job_id,node_id:"lenny",
+        issuer:"cc-lenny-maintenance",key_sha256:approved.spki_sha256,
+        payload_b64:bytesToB64(payload),signature_b64:bytesToB64(signature)
+      };
+      const envelope = await this.state.storage.transaction(async txn => {
+        const prior = await txn.get(slot);
+        if (prior) {
+          if (prior.payload_sha256 !== payloadSha ||
+              prior.approval_sha256 !== approved.approval_sha256 ||
+              prior.envelope?.key_sha256 !== approved.spki_sha256) {
+            throw new Error("lenny_request_replay_drift");
+          }
+          return prior.envelope;
+        }
+        await txn.put(slot,{payload_sha256:payloadSha,
+          approval_sha256:approved.approval_sha256,envelope:result});
+        return result;
+      });
+      return json(validateLennyIssuedEnvelope(envelope,approved));
     }
     if (request.method === "POST" && url.pathname === "/verify") {
       const wrapper = await request.json().catch(()=>null);
@@ -441,6 +493,31 @@ export default class ReferenceMaintenanceAuthority extends WorkerEntrypoint {
     return validatePve7IssuedEnvelope(envelope, approved);
   }
 
+  // Private RPC. A separate exact owner pin or independently enrolled
+  // external reviewer is required; neither Git authorship nor Pi root signs.
+  async verifyPiSignerDeployReview(wrapper) {
+    if(wrapper?.schema===NATIVE_REVIEW_SCHEMA){
+      const response=await stateStub(this.env).fetch("https://authority-state/pi-signer-native-verify",{
+        method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(wrapper)});
+      if(!response.ok)throw Error("pi_signer_native_review_rejected");
+      return response.json();
+    }
+    return verifyPiSignerReview(this.env,wrapper);
+  }
+
+  // Only the owner-admitted service binding can request the configured grant.
+  // This does not enroll the receiver or publish a grant to its mailbox.
+  async issueLennyApprovedGrant() {
+    const approved = buildOwnerApprovedLennyGrant(this.env);
+    const stub = await stateStub(this.env);
+    const response = await stub.fetch("https://authority-state/lenny-sign", {
+      method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify(approved)
+    });
+    if (!response.ok) throw new Error("lenny_grant_not_admitted");
+    return validateLennyIssuedEnvelope(await response.json(),approved);
+  }
+
   async authorize(input) {
     const request = new Request("https://authority/authorize", {
       method:"POST",
@@ -457,6 +534,16 @@ export default class ReferenceMaintenanceAuthority extends WorkerEntrypoint {
   }
 
   async scheduled(controller) {
+    if(this.env.PI_SIGNER_BRIDGE_QUEUE_ENABLED==="1"){
+      // Separate action purpose; a queue error must not suppress broker maintenance.
+      try{await pollPiSignerDeploymentQueue(this.env,async intent=>{
+        const response=await stateStub(this.env).fetch("https://authority-state/pi-signer-native-sign",{
+          method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(intent)});
+        if(!response.ok)throw Error("pi_signer_native_review_rejected");
+        return response.json();
+      });}
+      catch{console.warn("PI_SIGNER_DEPLOYMENT_QUEUE_HELD");}
+    }
     if (String(this.env.AUTO_APPLY_ENABLED || "0") !== "1") return;
     const approvedSourceSha = validateSourceSha(this.env.APPROVED_BROKER_SOURCE_SHA);
     const prior = await automationState(this.env);

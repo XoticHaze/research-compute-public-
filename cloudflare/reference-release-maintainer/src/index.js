@@ -1,4 +1,6 @@
+import {readNeutralControllerDeployment} from "./neutral-controller-readback.mjs";
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { preparePiSigner, stagePiSigner, promotePiSigner } from "./pi-signer-deploy-bridge.mjs";
 const TARGET_WORKER = "reference-release-broker-v1";
 const EXPECTED_NEUTRAL_ACCOUNT_ID = "b33595eb85f346b0d1bf201810b4499a";
 // The protected Cloudflare account is a public resource identifier, NOT a
@@ -249,6 +251,87 @@ export class MaintenanceLedger {
   constructor(state) { this.state = state; }
   async fetch(request) {
     const url = new URL(request.url);
+    // One target lock; immutable request-indexed reviews/terminals survive
+    // successful cycles. Failures retain the target lock for reconciliation.
+    const idOK=(id,kind)=>new RegExp("^pisig-"+kind+"-[a-f0-9]{32}$").test(id||"");
+    const digestOK=x=>/^[a-f0-9]{64}$/.test(x||"");
+    if(request.method==="GET"&&["/pi-signer-stage-receipt","/pi-signer-promote-receipt"].includes(url.pathname)){
+      const kind=url.pathname.includes("promote")?"promote":"stage";
+      const id=url.searchParams.get("request_id");
+      if(!idOK(id,kind))return json({error:"invalid"},400);
+      const review=await this.state.storage.get("pi_signer_review:"+id);
+      const receipt=await this.state.storage.get("pi_signer_terminal:"+id);
+      if(!review||receipt?.request_id!==id)return json({error:"not_found"},404);
+      return json({review_sha256:review.review_sha256,receipt});
+    }
+    if(request.method==="POST"&&url.pathname==="/pi-signer-stage-reserve"){
+      const body=await request.json().catch(()=>null);
+      if(!idOK(body?.request_id,"stage")||!digestOK(body?.review_sha256))return json({error:"invalid"},400);
+      const accepted=await this.state.storage.transaction(async txn=>{
+        if(await txn.get("pi_signer_stage_reservation")||await txn.get("pi_signer_review:"+body.request_id))return false;
+        await txn.put("pi_signer_stage_reservation",body.request_id);
+        await txn.put("pi_signer_review:"+body.request_id,{review_sha256:body.review_sha256});
+        return true;
+      });
+      return accepted?json({ok:true}):json({error:"held"},409);
+    }
+    if(request.method==="POST"&&url.pathname==="/pi-signer-stage-terminal"){
+      const body=await request.json().catch(()=>null);
+      if(!idOK(body?.request_id,"stage")||body?.schema!=="commandcenter.neutral.pi_signer_stage_receipt.v1"
+        ||body.secret_material_included!==false||body.traffic_promoted!==false||body.root_authority_granted!==false
+        ||!["STAGED_PROVIDER_METADATA_VERIFIED_NOT_PROMOTED","INDETERMINATE_RECONCILE_NO_REPLAY","HELD_PREUPLOAD_NO_REPLAY"].includes(body.status))return json({error:"invalid"},400);
+      const accepted=await this.state.storage.transaction(async txn=>{
+        const prior=await txn.get("pi_signer_stage_reservation");
+        if(prior!==body.request_id||await txn.get("pi_signer_terminal:"+body.request_id))return false;
+        await txn.put("pi_signer_terminal:"+body.request_id,body);return true;
+      });
+      return accepted?json({ok:true}):json({error:"held"},409);
+    }
+    if(request.method==="POST"&&url.pathname==="/pi-signer-promote-reserve"){
+      const body=await request.json().catch(()=>null);
+      if(!idOK(body?.request_id,"promote")||!idOK(body?.stage_request_id,"stage")
+        ||!digestOK(body?.review_sha256)||!digestOK(body?.stage_receipt_sha256))return json({error:"invalid"},400);
+      const stage=await this.state.storage.get("pi_signer_terminal:"+body.stage_request_id);
+      if(stage?.status!=="STAGED_PROVIDER_METADATA_VERIFIED_NOT_PROMOTED"
+        ||await sha256Hex(canonical(stage))!==body.stage_receipt_sha256)return json({error:"invalid_stage"},409);
+      const accepted=await this.state.storage.transaction(async txn=>{
+        if(await txn.get("pi_signer_stage_reservation")!==body.stage_request_id
+          ||await txn.get("pi_signer_promote_reservation")||await txn.get("pi_signer_review:"+body.request_id))return false;
+        await txn.put("pi_signer_promote_reservation",body.request_id);
+        await txn.put("pi_signer_review:"+body.request_id,{review_sha256:body.review_sha256,stage_request_id:body.stage_request_id});
+        return true;
+      });
+      return accepted?json({ok:true}):json({error:"held"},409);
+    }
+    if(request.method==="POST"&&url.pathname==="/pi-signer-promote-terminal"){
+      const body=await request.json().catch(()=>null);
+      if(!idOK(body?.request_id,"promote")||!idOK(body?.stage_request_id,"stage")
+        ||body?.schema!=="commandcenter.neutral.pi_signer_promotion_receipt.v1"
+        ||body.secret_material_included!==false||body.root_authority_granted!==false
+        ||!["PROMOTED_PROVIDER_AND_PRIVATE_IDENTITY_VERIFIED","HELD_PREPROMOTION_NO_REPLAY",
+          "INDETERMINATE_RECONCILE_NO_REPLAY","ROLLED_BACK_VERIFIED_RECONCILIATION_HELD","PREDECESSOR_VERIFIED_RECONCILIATION_HELD"].includes(body.status))return json({error:"invalid"},400);
+      const success=body.status==="PROMOTED_PROVIDER_AND_PRIVATE_IDENTITY_VERIFIED";
+      if(success!==body.traffic_promoted||success!==body.provider_private_identity_verified
+        ||success!==body.anonymous_denial_verified)return json({error:"invalid"},400);
+      const accepted=await this.state.storage.transaction(async txn=>{
+        const stage=await txn.get("pi_signer_terminal:"+body.stage_request_id);
+        if(await txn.get("pi_signer_stage_reservation")!==body.stage_request_id
+          ||await txn.get("pi_signer_promote_reservation")!==body.request_id
+          ||await txn.get("pi_signer_terminal:"+body.request_id)
+          ||stage?.source_sha!==body.source_sha||stage.package_sha256!==body.package_sha256
+          ||stage.previous_version!==body.previous_version||stage.staged_version!==body.staged_version
+          ||success&&body.active_version!==stage.staged_version)return false;
+        await txn.put("pi_signer_terminal:"+body.request_id,body);
+        // Release ONLY a verified success. No public unlock, failure retry or
+        // deleting failed-stage evidence; prior request IDs remain consumed.
+        if(success){
+          await txn.delete("pi_signer_stage_reservation");
+          await txn.delete("pi_signer_promote_reservation");
+        }
+        return true;
+      });
+      return accepted?json({ok:true}):json({error:"held"},409);
+    }
     if (request.method !== "POST" || url.pathname !== "/consume") return json({error:"not_found"},404);
     const body = await request.json().catch(()=>null);
     const id = String(body?.maintenance_id || "");
@@ -420,6 +503,38 @@ export default class ReferenceReleaseMaintainer extends WorkerEntrypoint {
       throw new Error("pve7_authority_binding_unconfigured");
     }
     return this.env.MAINTENANCE_AUTHORITY.issuePve7ApprovedGrant();
+  }
+
+  // Bound to an independently admitted fixed caller; not the Pi deployment queue.
+  // Public fetch stays closed and this cannot update either controller.
+  async readNeutralControllerDeployment(requestId) {
+    return readNeutralControllerDeployment(this.env, requestId);
+  }
+
+  // Private service-binding RPCs, never public HTTP or broker-token reuse.
+  async preparePiSignerDeployment(release) {
+    return preparePiSigner(this.env,release);
+  }
+  async stagePiSignerDeployment(wrapper) {
+    return stagePiSigner(this.env,wrapper);
+  }
+  async promotePiSignerDeployment(wrapper){
+    return promotePiSigner(this.env,wrapper);
+  }
+  async readPiSignerStageReceipt(requestId){
+    return this.readPiSignerDeploymentReceipt(requestId,"stage");
+  }
+  async readPiSignerPromoteReceipt(requestId){
+    return this.readPiSignerDeploymentReceipt(requestId,"promote");
+  }
+  async readPiSignerDeploymentReceipt(requestId,kind){
+    if(!["stage","promote"].includes(kind)||!new RegExp("^pisig-"+kind+"-[a-f0-9]{32}$").test(requestId||"")||!this.env.MAINTENANCE_LEDGER)
+      throw Error("pi_signer_receipt_request_rejected");
+    const ledger=this.env.MAINTENANCE_LEDGER.get(this.env.MAINTENANCE_LEDGER.idFromName("pi-signer-stage-v1"));
+    const response=await ledger.fetch("https://maintenance-ledger/pi-signer-"+kind+"-receipt?request_id="+requestId);
+    if(response.status===404)return null;
+    if(!response.ok)throw Error("pi_signer_receipt_read_rejected");
+    return response.json();
   }
 
   async maintain(wrapper) {
