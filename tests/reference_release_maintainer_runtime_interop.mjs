@@ -8,11 +8,23 @@ if (!globalThis.crypto) globalThis.crypto=webcrypto;
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const sourcePath='cloudflare/reference-release-maintainer/src/index.js';
 const source=fs.readFileSync(sourcePath,'utf8');
-assert.ok(source.includes('import { WorkerEntrypoint } from "cloudflare:workers";'));
-const bridgeURL=new URL('../cloudflare/reference-release-maintainer/src/pi-signer-deploy-bridge.mjs',import.meta.url).href;
-const code=source.replace('import { WorkerEntrypoint } from "cloudflare:workers";',
-  'class WorkerEntrypoint {}')
-  .replace('"./pi-signer-deploy-bridge.mjs"',JSON.stringify(bridgeURL))
+// The harness uses data: solely to substitute Worker's built-in class.
+// A data: module has no path base; explicitly resolve each expected relative
+// import to the real checked-out sibling. Never rewrite production files.
+function fixtureWorkerCode(workerSource,sourcePath,siblings){
+  const workerClass='import { WorkerEntrypoint } from "cloudflare:workers";';
+  assert.ok(workerSource.includes(workerClass));
+  let code=workerSource.replace(workerClass,'class WorkerEntrypoint {}');
+  const folder=new URL('../'+sourcePath,import.meta.url);
+  for(const name of siblings){
+    const relative=JSON.stringify('./'+name);
+    assert.equal(code.split(relative).length,2,'expected one exact fixture import: '+name);
+    code=code.replace(relative,JSON.stringify(new URL(name,folder).href));
+  }
+  return code;
+}
+const code=fixtureWorkerCode(source,sourcePath,
+  ['pi-signer-deploy-bridge.mjs','neutral-controller-readback.mjs'])
   +'\nexport { maintainManifest };';
 const module=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
 const {maintainManifest}=module;
@@ -360,26 +372,10 @@ for(const scenario of [
 // Full independent authority-side MAINTENANCE signature integration. Unlike
 // the transport mocks above, this path uses the ACTUAL Cloudflare authority
 // Durable Object crypto source and independently verifies its signed manifest.
-const authSource=fs.readFileSync('cloudflare/reference-maintenance-authority/src/index.js','utf8');
-assert.ok(authSource.includes('import { WorkerEntrypoint } from "cloudflare:workers";'));
-// The source-only Cloudflare Worker now imports a sibling PVE grant module.
-// The CI harness loads the Worker via data:, where relative imports cannot
-// resolve. Replace ONLY the relative import with the exact checked-out
-// sibling's absolute data URL. Production Worker imports are unchanged.
-const pveGrantSource=fs.readFileSync(
-  'cloudflare/reference-maintenance-authority/src/pve7-grant.mjs','utf8');
-const pveGrantUrl='data:text/javascript;base64,'+
-  Buffer.from(pveGrantSource).toString('base64');
-const authCode=authSource.replace(
-  'import { WorkerEntrypoint } from "cloudflare:workers";','class WorkerEntrypoint {}'
-).replace('from "./pve7-grant.mjs"',
-  'from "'+pveGrantUrl+'"')
-  .replace('"./pi-signer-deploy-review.mjs"',JSON.stringify(new URL(
-    '../cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review.mjs',import.meta.url).href))
-  .replace('"./pi-signer-deploy-queue.mjs"',JSON.stringify(new URL(
-    '../cloudflare/reference-maintenance-authority/src/pi-signer-deploy-queue.mjs',import.meta.url).href));
-assert.ok(!authCode.includes('from "./pve7-grant.mjs"'),
-  'sibling PVE module must be resolved for in-memory CI loading');
+const authSourcePath='cloudflare/reference-maintenance-authority/src/index.js';
+const pveGrantUrl=new URL('../cloudflare/reference-maintenance-authority/src/pve7-grant.mjs',import.meta.url).href;
+const authCode=fixtureWorkerCode(fs.readFileSync(authSourcePath,'utf8'),authSourcePath,
+  ['pve7-grant.mjs','lenny-grant.mjs','pi-signer-deploy-review.mjs','pi-signer-deploy-queue.mjs']);
 const authModule=await import('data:text/javascript;base64,'+
   Buffer.from(authCode).toString('base64'));
 const authStorage=new Map();
@@ -531,17 +527,24 @@ console.log('REFERENCE_MAINTAINER_PUBLIC_CI_SYNTHETIC_ONLY=1');
 {
   const config=JSON.parse(fs.readFileSync(
     'cloudflare/reference-release-maintainer/wrangler.jsonc','utf8'));
-  assert.equal(config.vars.PVE7_MAINTAINER_CALLER_ENABLED,'0');
+  // For an existing Worker, omitting vars requires preserving provider settings.
+  // The two runtime cases below prove absent and explicit-zero default denial;
+  // neither is a claim about the live provider's current PVE flag.
+  if(Object.hasOwn(config.vars??{},'PVE7_MAINTAINER_CALLER_ENABLED'))
+    assert.equal(config.vars.PVE7_MAINTAINER_CALLER_ENABLED,'0');
+  else assert.equal(config.keep_vars,true);
   assert.equal(config.workers_dev,false);
   assert.equal(config.services.find(x=>x.binding==='MAINTENANCE_AUTHORITY')?.service,
     'reference-maintenance-authority-v1');
   const maintainer=new module.default();
   maintainer.env={
     CLOUDFLARE_ACCOUNT_ID:account,
-    PVE7_MAINTAINER_CALLER_ENABLED:'0',
     MAINTENANCE_AUTHORITY:actualAuthority,
     BROKER_EDITOR_TOKEN:{get:()=>{throw Error('broker_editor_must_not_be_accessed');}}
   };
+  await assert.rejects(()=>maintainer.issuePve7OwnerPinnedGrant(),
+    /pve7_maintainer_caller_disabled/);
+  maintainer.env.PVE7_MAINTAINER_CALLER_ENABLED='0';
   await assert.rejects(()=>maintainer.issuePve7OwnerPinnedGrant(),
     /pve7_maintainer_caller_disabled/);
   maintainer.env.PVE7_MAINTAINER_CALLER_ENABLED='1';

@@ -221,3 +221,43 @@ jobs:
           }));
           if(!a.equals(b)) process.exitCode=4;
           JS
+
+  pinned-public-dependency:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/neutral-signer-paired-bundle-check-20261204'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - name: Verify original publisher package bytes without installing
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pinned-public-dependency"
+          python3 - "$RUNNER_TEMP/pinned-public-dependency" <<'PY'
+          import hashlib, io, json, pathlib, sys, urllib.parse, urllib.request, zipfile
+          name='ib_insync-0.9.86-py3-none-any.whl'
+          url='https://files.pythonhosted.org/packages/8f/f3/28ea87be30570f4d6b8fd24380d12fa74e59467ee003755e76aeb29082b8/'+name
+          want='a61fbe56ff405d93d211dad8238d7300de76dd6399eafc04c320470edec9a4a4'
+          with urllib.request.urlopen(url,timeout=25) as response:
+              final=urllib.parse.urlsplit(response.geturl())
+              assert final.scheme=='https' and final.hostname=='files.pythonhosted.org' and response.status==200
+              data=response.read(98305)
+          assert 0<len(data)<=98304 and hashlib.sha256(data).hexdigest()==want
+          with zipfile.ZipFile(io.BytesIO(data)) as whl:
+              assert whl.testzip() is None and 'ib_insync-0.9.86.dist-info/METADATA' in whl.namelist()
+              assert len(whl.namelist())==len(set(whl.namelist()))
+              assert all(not pathlib.PurePosixPath(n).is_absolute() and '..' not in pathlib.PurePosixPath(n).parts for n in whl.namelist())
+          dest=pathlib.Path(sys.argv[1])
+          (dest/name).write_bytes(data)
+          receipt={'source':'public-original-package-index','filename':name,'sha256':want,'bytes':len(data),'installed':False}
+          (dest/'integrity.json').write_text(json.dumps(receipt,sort_keys=True)+'\n')
+          print('PINNED_PUBLIC_DEPENDENCY '+json.dumps(receipt,sort_keys=True))
+          PY
+      - name: Return already-public unmodified package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-public-wheel-0-9-86
+          path: ${{ runner.temp }}/pinned-public-dependency
+          if-no-files-found: error
+          retention-days: 1
