@@ -195,7 +195,8 @@ one installed predecessor, expiry and request ID. Pi root independently verifies
 <label for="request">Exact pi.release.apply request JSON</label><textarea id="request" spellcheck="false"></textarea>
 <p><label><input id="approved" type="checkbox" style="width:auto">
 I reviewed this exact source SHA, installed predecessor, expiry and request ID.</label></p>
-<button id="approve">Cloudflare-sign and dispatch once</button>
+<p id="root-freshness">Load or enter the exact request to see its expiry.</p>
+<button id="approve" disabled>Cloudflare-sign and dispatch once</button>
 <label>Request ID for receipt</label><input id="rid"><button id="receipt">Check root receipt</button>
 <pre id="result" role="status" aria-live="polite"></pre></section>
 <section><h2>Bot-only namespace rejoin (no Gateway restart)</h2>
@@ -205,7 +206,8 @@ bot restart, retains the image, mounts and Gateway, and grants no live-order aut
 <label>Exact fresh pi.bot.rejoin_existing request JSON</label><textarea id="rejoin-request" spellcheck="false"></textarea>
 <p><label><input id="rejoin-approved" type="checkbox" style="width:auto">
 I approve only this exact existing bot restart, not Gateway restart or trading authority.</label></p>
-<button id="approve-rejoin">Sign and dispatch bot-only rejoin once</button>
+<p id="rejoin-freshness">Load or enter the exact request to see its expiry.</p>
+<button id="approve-rejoin" disabled>Sign and dispatch bot-only rejoin once</button>
 <label>Rejoin request ID for receipt</label><input id="rejoin-rid">
 <button id="rejoin-receipt">Check bot rejoin receipt</button>
 <pre id="rejoin-result" role="status" aria-live="polite"></pre></section>
@@ -216,7 +218,7 @@ async function api(path,doc){
  const res=await fetch('/api/'+path,{...opt,credentials:'same-origin'});
  let obj;
  try { obj=await res.json(); } catch { throw Error('Expected JSON but received another response (HTTP '+res.status+'). Reopen the Operator UI in the same browser and check your sign-in.'); }
- if(!res.ok)throw Error(obj.error||'HTTP '+res.status);
+ if(!res.ok){const error=Error(obj?.error||'HTTP '+res.status);error.serverCode=obj?.error;throw error;}
  return obj;
 }
 async function show(fn,target='result',step='Owner action'){
@@ -253,54 +255,100 @@ function showRootReview(req){
  row('Exact request ID',req.request_id);
 }
 async function refresh(){try{$('status').textContent=JSON.stringify(await api('status'),null,2)}
-catch(e){$('status').textContent='Denied: '+e.message}}
+catch(e){$('status').textContent='Read signer status failed: '+e.message}}
 $('refresh').onclick=refresh;
 $('initialize').onclick=()=>show(async()=>{const code=$('activation').value;$('activation').value='';
-return api('initialize',{activation_code:code,confirm_first_issue:true})});
+return api('initialize',{activation_code:code,confirm_first_issue:true})},'result','Initialize signer');
 $('enroll').onclick=()=>show(async()=>{const code=$('enroll-code').value;$('enroll-code').value='';
-return api('enroll',{activation_code:code,pi_enrolled_public_key_sha256:$('key-fp').value.trim(),confirm_independently_enrolled_on_pi:true})});
-$('request').oninput=()=>{
- $('approved').checked=false;
- try{showRootReview(JSON.parse($('request').value));}catch{showRootReview(null);}
-};
-$('load-proposal').onclick=()=>show(async()=>{
-  $('approved').checked=false;
-  $('request').value='';
-  $('rid').value='';
-  showRootReview(null);
-  const proposal=await api('proposal');
-  $('request').value=JSON.stringify(proposal.request,null,2);
-  $('rid').value=proposal.request.request_id;
-  showRootReview(proposal.request);
-  return 'Loaded for review only. Nothing has been signed or dispatched.';
-},'result','Load root release');
-$('approve').onclick=()=>show(async()=>{if(!$('approved').checked)throw Error('Exact owner review required');
-const request=JSON.parse($('request').value),res=await api('approve-root',{request,approve_exact_release:true});
-$('rid').value=request.request_id;$('approved').checked=false;return res},'result','Sign and dispatch root release');
-$('receipt').onclick=()=>show(()=>api('receipt?request_id='+encodeURIComponent($('rid').value.trim())),'result','Check native root receipt');
-
-$('load-rejoin').onclick=()=>show(async()=>{
- const proposal=await api('rejoin-proposal');
- $('rejoin-request').value=JSON.stringify(proposal.request,null,2);
- $('rejoin-rid').value=proposal.request.request_id;
- $('rejoin-approved').checked=false;
- return proposal;
-},'rejoin-result','Load bot-only rejoin');
-$('approve-rejoin').onclick=async()=>{
- try{
-  if(!$('rejoin-approved').checked)throw Error('Exact bot-only rejoin review required');
-  const request=JSON.parse($('rejoin-request').value);
-  const result=await api('approve-rejoin',{request,approve_exact_bot_rejoin:true});
-  $('rejoin-rid').value=request.request_id;
-  $('rejoin-approved').checked=false;
-  $('rejoin-result').textContent=JSON.stringify(result,null,2);
- }catch(e){$('rejoin-result').textContent='Denied: '+e.message}
-};
-$('rejoin-receipt').onclick=async()=>{
- try{$('rejoin-result').textContent=JSON.stringify(
-  await api('rejoin-receipt?request_id='+encodeURIComponent($('rejoin-rid').value.trim())),null,2)}
- catch(e){$('rejoin-result').textContent='Denied: '+e.message}
-};
+return api('enroll',{activation_code:code,pi_enrolled_public_key_sha256:$('key-fp').value.trim(),confirm_independently_enrolled_on_pi:true})},'result','Enroll signer');
+function bindReview(cfg){
+ const input=$(cfg.input), checkbox=$(cfg.checkbox), submit=$(cfg.submit), load=$(cfg.load);
+ const output=$(cfg.output), freshness=$(cfg.freshness), receipt=$(cfg.receiptId), checkReceipt=$(cfg.receiptButton);
+ let busy=false, rejected=null;
+ const parse=()=>{try{return JSON.parse(input.value)}catch{return null}};
+ function localState(req){
+  if(!req)return ['empty','Load or enter an exact '+cfg.operation+' request.'];
+  const expiry=typeof req.expires_at==='string'?Date.parse(req.expires_at):NaN;
+  if(!Number.isFinite(expiry))return ['invalid','Invalid expiry. Load a fresh '+cfg.operation+' proposal.'];
+  const remaining=expiry-Date.now(), at=new Date(expiry).toISOString();
+  if(remaining<=0)return ['expired','Expired at '+at+'. Prepare and load a fresh '+cfg.operation+' proposal; do not replay this one.'];
+  if(rejected===req.request_id)return ['rejected','Signer rejected freshness. Load a fresh '+cfg.operation+' proposal; do not replay this one.'];
+  const seconds=Math.ceil(remaining/1000);
+  return ['fresh','Expires '+at+' · about '+Math.floor(seconds/60)+'m '+(seconds%60)+'s left (browser clock; signer decides).'];
+ }
+ function sync(){
+  const req=parse(), [state,message]=localState(req);
+  if(freshness.textContent!==message)freshness.textContent=message;
+  if(state!=='fresh')checkbox.checked=false;
+  submit.disabled=busy||state!=='fresh'||!checkbox.checked;
+  checkbox.disabled=busy||state!=='fresh';
+  input.disabled=busy;
+  load.disabled=busy;
+  checkReceipt.disabled=busy;
+ }
+ function errorText(e){
+  if(e.serverCode!==cfg.stale)return e.message;
+  return e.serverCode+'. The signer rejected this proposal\\'s freshness. Prepare and load a fresh '+cfg.operation+' proposal; do not replay this one.';
+ }
+ input.oninput=()=>{
+  checkbox.checked=false;
+  if(cfg.summary)showRootReview(parse());
+  sync();
+ };
+ checkbox.onchange=sync;
+ load.onclick=async()=>{
+  if(busy)return;
+  busy=true;checkbox.checked=false;input.value='';receipt.value='';
+  if(cfg.summary)showRootReview(null);
+  sync();
+  output.textContent='Load '+cfg.operation+'…';
+  try{
+   const proposal=await api(cfg.proposal);
+   if(!proposal?.request||typeof proposal.request.request_id!=='string')throw Error('No exact request was returned.');
+   input.value=JSON.stringify(proposal.request,null,2);
+   receipt.value=proposal.request.request_id;
+   if(cfg.summary)showRootReview(proposal.request);
+   const [state,message]=localState(proposal.request);
+   output.textContent=state==='fresh'?'Loaded for review only. Nothing has been signed or dispatched.':message;
+  }catch(e){output.textContent='Load '+cfg.operation+' failed: '+errorText(e)}
+  finally{busy=false;sync()}
+ };
+ submit.onclick=async()=>{
+  if(busy)return;
+  const req=parse(),[state,message]=localState(req);
+  if(state!=='fresh'){sync();output.textContent='Sign and dispatch '+cfg.operation+' blocked: '+message;return;}
+  if(!checkbox.checked){output.textContent='Sign and dispatch '+cfg.operation+' blocked: Exact owner review required.';return;}
+  receipt.value=req.request_id;
+  busy=true;checkbox.checked=false;sync();
+  await show(async()=>{
+   try{return await api(cfg.approve,{request:req,[cfg.confirm]:true})}
+   catch(e){
+    if(e.serverCode===cfg.stale){rejected=req.request_id;throw Error(errorText(e))}
+    throw Error(e.message+' Check this request\\'s receipt before trying again; a missing response does not prove nothing was dispatched.');
+   }
+  },cfg.output,'Sign and dispatch '+cfg.operation);
+  busy=false;sync();
+ };
+ checkReceipt.onclick=async()=>{
+  if(busy)return;
+  busy=true;sync();
+  await show(()=>api(cfg.receipt+'?request_id='+encodeURIComponent(receipt.value.trim())),cfg.output,cfg.receiptLabel);
+  busy=false;sync();
+ };
+ sync();
+ return sync;
+}
+const refreshReview=[
+ bindReview({operation:'root release',input:'request',checkbox:'approved',submit:'approve',load:'load-proposal',
+  output:'result',freshness:'root-freshness',receiptId:'rid',receiptButton:'receipt',
+  receiptLabel:'Check native root receipt',receipt:'receipt',proposal:'proposal',approve:'approve-root',
+  confirm:'approve_exact_release',stale:'pi_owner_cloud_root_release_not_fresh',summary:true}),
+ bindReview({operation:'bot-only rejoin',input:'rejoin-request',checkbox:'rejoin-approved',submit:'approve-rejoin',load:'load-rejoin',
+  output:'rejoin-result',freshness:'rejoin-freshness',receiptId:'rejoin-rid',receiptButton:'rejoin-receipt',
+  receiptLabel:'Check native bot-only rejoin receipt',receipt:'rejoin-receipt',proposal:'rejoin-proposal',approve:'approve-rejoin',
+  confirm:'approve_exact_bot_rejoin',stale:'pi_owner_cloud_bot_rejoin_not_fresh'})
+];
+if(typeof window!=='undefined')window.setInterval(()=>refreshReview.forEach(sync=>sync()),1000);
 refresh();`;
 const noStore={headers:{'content-type':'text/html; charset=utf-8','cache-control':'private, no-store',
 'x-content-type-options':'nosniff','referrer-policy':'no-referrer',
