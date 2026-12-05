@@ -196,7 +196,7 @@ jobs:
           socket.socket.connect = no_network
           import duckdb, pyarrow as pa, pyarrow.parquet as pq
           stamp=dt.datetime(2026,1,1,tzinfo=dt.timezone.utc)
-          table=pa.table({"batch":pa.array([1,1,2,2],type=pa.int8()), "at":pa.array([stamp+dt.timedelta(minutes=i) for i in range(4)],type=pa.timestamp("us",tz="UTC")), "value":pa.array([7,None,5,8],type=pa.int32())})
+          table=pa.table({"batch":pa.array([1,1,2,2],type=pa.int8()), "event_utc":pa.array([stamp+dt.timedelta(minutes=i) for i in range(4)],type=pa.timestamp("us",tz="UTC")), "value":pa.array([7,None,5,8],type=pa.int32())})
           with tempfile.TemporaryDirectory() as d:
               fn=pathlib.Path(d,"synthetic.parquet")
               pq.write_table(table,fn,compression="zstd",row_group_size=2,write_statistics=True)
@@ -204,7 +204,7 @@ jobs:
               assert pq.ParquetFile(fn).metadata.num_row_groups==2
               with duckdb.connect(":memory:",config={"threads":"1","autoload_known_extensions":"false","autoinstall_known_extensions":"false"}) as c:
                   rows=c.execute("select batch,count(*),sum(value) from read_parquet(?) group by batch order by batch",[str(fn)]).fetchall()
-                  timestamps=c.execute("select count(*) from read_parquet(?) where at >= TIMESTAMPTZ '2026-01-01 00:02:00+00'",[str(fn)]).fetchone()
+                  timestamps=c.execute("select count(*) from read_parquet(?) where event_utc >= TIMESTAMPTZ '2026-01-01 00:02:00+00'",[str(fn)]).fetchone()
               assert rows==[(1,2,7),(2,2,13)] and timestamps==(2,)
           pathlib.Path(sys.argv[1]).write_text(json.dumps(dict(architecture=platform.machine(),python=platform.python_version(),libc=platform.libc_ver(),pyarrow=pa.__version__,duckdb=duckdb.__version__,rowgroups=2,row_totals=rows,utc_timestamp_count=timestamps[0],offline_install=True,network_during_roundtrip=False,private_input=False,production=False),indent=2)+"\n")
           PROOF
