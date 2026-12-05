@@ -144,87 +144,125 @@ jobs:
             reference-authority-public.txt \
             reference-authority-grant-expected.json
 
-  public-py311-arm-columnar-byte-proof:
+  public-verified-cp311-closure:
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/public-py311-closure-20261205'
     runs-on: ubuntu-24.04-arm
     permissions:
+      actions: read
       contents: read
     timeout-minutes: 8
     steps:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.11.16'
-      - name: Verify official columnar wheels and actual offline parquet round trip
+      - name: Recover only earlier verified public artifacts from this repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/public-reused-cp311"
+          mkdir -p "$d/sources" "$d/wheels" "$d/proof"
+          while read -r id bytes sha; do
+            f="$d/sources/$id.zip"
+            gh api --method GET "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$f"
+            test "$(stat -c '%s' "$f")" -eq "$bytes"
+            printf '%s  %s\n' "$sha" "$f" | sha256sum -c -
+          done <<'ARTIFACTS'
+          15912987984 1782397 3cbc60ee572a998fcab1c22ef24028008740914d01cb42a7577340878af955fe
+          15912544296 15580096 f1a6dbbd948df39700d0aef54c90743c234f5786915327a4102220ce6f315f54
+          15912489380 14223254 2fc31f8b300b542c2c15f8b71f4fdb996a55ef878b32c19992e4d329a442dd67
+          15914193300 205640 268bb25cbccfa6f0cddff6826cbb238e39739f0dbcf6dacd09670a736c2dbfd9
+          15915775836 18410213 412ec7d875805341bf1980cc02e852316d143fef36384bc293a65ccad27bb5cc
+          15915593292 44492138 acb589187b6862cb0ea1655a8cfa3e35e9d48b2201a607287d60244377e12ec1
+          ARTIFACTS
+      - name: Run an actual combined ARM64 IB data to Parquet to query witness offline
         shell: bash
         run: |
           set -euo pipefail
-          d="$RUNNER_TEMP/public-columnar-cp311"
-          mkdir -p "$d/full" "$d/arrow" "$d/duck" "$d/evidence"
-          printf '%s\n' pyarrow==23.0.1 duckdb==1.4.4 > "$d/pins.txt"
-          python -I -m pip --isolated download --disable-pip-version-check --no-cache-dir --only-binary=:all: --no-deps --index-url https://pypi.org/simple --dest "$d/full" -r "$d/pins.txt"
-          python -I - "$d" <<'VERIFY'
-          import email, hashlib, json, pathlib, platform, shutil, sys, urllib.request, zipfile
-          from email.parser import BytesParser
+          d="$RUNNER_TEMP/public-reused-cp311"
+          cat > "$d/wheel-lock.txt" <<'LOCK'
+          certifi==2025.11.12 --hash=sha256:97de8790030bbd5c2d96b7ec782fc2f7820ef8dba6db909ccf95449f2d062d4b
+          charset-normalizer==3.4.4 --hash=sha256:5f819d5fe9234f9f82d75bdfa9aef3a3d72c4d24a6e57aeaebba32a704553aa0
+          duckdb==1.4.4 --hash=sha256:6cb357cfa3403910e79e2eb46c8e445bb1ee2fd62e9e9588c6b999df4256abc1
+          eventkit==1.0.3 --hash=sha256:0e199527a89aff9d195b9671ad45d2cc9f79ecda0900de8ecfb4c864d67ad6a2
+          ib-insync==0.9.86 --hash=sha256:a61fbe56ff405d93d211dad8238d7300de76dd6399eafc04c320470edec9a4a4
+          idna==3.11 --hash=sha256:771a87f49d9defaf64091e6e6fe9c18d4833f140bd19464795bc32d966ca37ea
+          nest-asyncio==1.6.0 --hash=sha256:87af6efd6b5e897c81050477ef65c62e2b2f35d51703cae01aff2905b1852e1c
+          numpy==1.26.4 --hash=sha256:7ab55401287bfec946ced39700c053796e7cc0e3acbef09993a9ad2adba6ca6e
+          pandas==2.2.3 --hash=sha256:cd8d0c3be0515c12fed0bdbae072551c8b54b7192c7b1fda0ba56059a0179698
+          pyarrow==23.0.1 --hash=sha256:fed7020203e9ef273360b9e45be52a2a47d3103caf156a30ace5247ffb51bdbd
+          python-dateutil==2.9.0.post0 --hash=sha256:a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427
+          pytz==2025.2 --hash=sha256:5ddf76296dd8c44c26eb8f4b6f35488f3ccbf6fbbd7adee0b7262d43f0ec2f00
+          requests==2.34.2 --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0
+          six==1.17.0 --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274
+          tzdata==2025.2 --hash=sha256:1a403fada01ff9221ca8044d701868fa132215d84beb92242d9acd2147f667a8
+          urllib3==2.8.0 --hash=sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3
+          LOCK
+          python -I - "$d" <<'WHEELS'
+          import email.parser, hashlib, pathlib, platform, re, sys, zipfile
           d=pathlib.Path(sys.argv[1])
           assert sys.version_info[:3]==(3,11,16) and platform.machine()=="aarch64"
-          pins={"pyarrow":"23.0.1","duckdb":"1.4.4"}; rows={}
-          for f in sorted((d/"full").glob("*.whl")):
-              h=hashlib.sha256(f.read_bytes()).hexdigest()
-              with zipfile.ZipFile(f) as z:
+          pins={}
+          for line in (d/"wheel-lock.txt").read_text().splitlines():
+              m=re.fullmatch(r"([a-z0-9-]+)==([^ ]+) --hash=sha256:([0-9a-f]{64})",line)
+              assert m and m[1] not in pins
+              pins[m[1]]=(m[2],m[3])
+          seen=set()
+          for archive in sorted((d/"sources").glob("*.zip")):
+              with zipfile.ZipFile(archive) as z:
                   assert z.testzip() is None
-                  m,=[n for n in z.namelist() if n.endswith(".dist-info/METADATA")]
-                  meta=BytesParser().parsebytes(z.read(m))
-              n=meta["Name"].lower(); v=meta["Version"]
-              assert pins[n]==v and n not in rows and "-cp311-cp311-manylinux_" in f.name and "_aarch64" in f.name
-              with urllib.request.urlopen("https://pypi.org/pypi/"+n+"/"+v+"/json",timeout=18) as response:
-                  hit,=[x for x in json.load(response)["urls"] if x["filename"]==f.name and not x["yanked"]]
-              assert hit["digests"]["sha256"]==h and hit["size"]==f.stat().st_size
-              rows[n]=dict(version=v,filename=f.name,sha256=h,bytes=f.stat().st_size)
-              shutil.copyfile(f,d/("arrow" if n=="pyarrow" else "duck")/f.name)
-          assert set(rows)==set(pins)
-          (d/"evidence"/"wheel-identities.json").write_text(json.dumps(rows,indent=2,sort_keys=True)+"\n")
-          (d/"evidence"/"columnar-lock.txt").write_text("".join(n+"=="+a["version"]+" --hash=sha256:"+a["sha256"]+"\n" for n,a in sorted(rows.items())))
-          VERIFY
+                  for item in z.infolist():
+                      if not item.filename.endswith(".whl"): continue
+                      assert item.file_size<50_000_000
+                      filename=pathlib.PurePosixPath(item.filename).name
+                      assert re.fullmatch(r"[A-Za-z0-9._-]+\.whl",filename)
+                      data=z.read(item)
+                      with zipfile.ZipFile(__import__("io").BytesIO(data)) as wh:
+                          metadata,=[n for n in wh.namelist() if n.endswith(".dist-info/METADATA")]
+                          m=email.parser.BytesParser().parsebytes(wh.read(metadata))
+                      n=re.sub(r"[-_.]+","-",m["Name"].lower()); v=m["Version"]
+                      assert n in pins
+                      if (v,hashlib.sha256(data).hexdigest())!=pins[n]:
+                          assert n in ("requests","urllib3") and (n,v) in (("requests","2.32.5"),("urllib3","2.5.0"))
+                          continue
+                      assert n not in seen
+                      seen.add(n); (d/"wheels"/filename).write_bytes(data)
+          assert len(seen)==16 and seen==set(pins)
+          WHEELS
           python -I -m venv "$d/venv"
-          "$d/venv/bin/python" -I -m pip --isolated --disable-pip-version-check install --no-index --no-cache-dir --require-hashes --find-links "$d/full" -r "$d/evidence/columnar-lock.txt"
-          "$d/venv/bin/python" -I -m pip --isolated check > "$d/evidence/pip-check.txt"
-          "$d/venv/bin/python" -I - "$d/evidence/actual-roundtrip.json" <<'PROOF'
+          "$d/venv/bin/python" -I -m pip --isolated --disable-pip-version-check install --no-index --no-cache-dir --require-hashes --find-links "$d/wheels" -r "$d/wheel-lock.txt"
+          "$d/venv/bin/python" -I -m pip --isolated check > "$d/proof/pip-check.txt"
+          "$d/venv/bin/python" -I - "$d/proof/actual-combined-native.json" <<'TEST'
           import datetime as dt, json, pathlib, platform, socket, sys, tempfile
-          def no_network(*args,**kwargs):
-              raise AssertionError("public file proof does not use sockets")
-          socket.create_connection = no_network
-          socket.socket.connect = no_network
-          import duckdb, pyarrow as pa, pyarrow.parquet as pq
-          stamp=dt.datetime(2026,1,1,tzinfo=dt.timezone.utc)
-          table=pa.table({"batch":pa.array([1,1,2,2],type=pa.int8()), "event_utc":pa.array([stamp+dt.timedelta(minutes=i) for i in range(4)],type=pa.timestamp("us",tz="UTC")), "value":pa.array([7,None,5,8],type=pa.int32())})
+          from importlib.metadata import version
+          def block(*a,**kw): raise AssertionError("offline fixture cannot use sockets")
+          socket.create_connection=block;socket.socket.connect=block
+          from ib_insync import BarData,util
+          from eventkit import Event
+          import duckdb,numpy,pandas,pyarrow as pa,pyarrow.parquet as pq,requests,urllib3
+          t=dt.datetime(2026,1,1,tzinfo=dt.timezone.utc)
+          bars=[BarData(date=t+dt.timedelta(minutes=i),open=10+i,high=11+i,low=9+i,close=10+i,volume=100+i) for i in range(3)]
+          calls=[]; e=Event(); e+=calls.append; e.emit(bars[-1].close)
+          assert calls==[12]
+          df=util.df(bars)
+          assert str(df.date.dt.tz)=="UTC" and numpy.array_equal(df["volume"].to_numpy(),[100,101,102])
+          table=pa.Table.from_pandas(df[["date","close","volume"]],preserve_index=False)
           with tempfile.TemporaryDirectory() as d:
-              fn=pathlib.Path(d,"synthetic.parquet")
-              pq.write_table(table,fn,compression="zstd",row_group_size=2,write_statistics=True)
-              assert pq.read_table(fn).equals(table)
-              assert pq.ParquetFile(fn).metadata.num_row_groups==2
-              with duckdb.connect(":memory:",config={"threads":"1","autoload_known_extensions":"false","autoinstall_known_extensions":"false"}) as c:
-                  rows=c.execute("select batch,count(*),sum(value) from read_parquet(?) group by batch order by batch",[str(fn)]).fetchall()
-                  timestamps=c.execute("select count(*) from read_parquet(?) where event_utc >= TIMESTAMPTZ '2026-01-01 00:02:00+00'",[str(fn)]).fetchone()
-              assert rows==[(1,2,7),(2,2,13)] and timestamps==(2,)
-          pathlib.Path(sys.argv[1]).write_text(json.dumps(dict(architecture=platform.machine(),python=platform.python_version(),libc=platform.libc_ver(),pyarrow=pa.__version__,duckdb=duckdb.__version__,rowgroups=2,row_totals=rows,utc_timestamp_count=timestamps[0],offline_install=True,network_during_roundtrip=False,private_input=False,production=False),indent=2)+"\n")
-          PROOF
+              file=pathlib.Path(d,"fixture.parquet")
+              pq.write_table(table,file,compression="zstd")
+              assert pq.read_table(file).equals(table)
+              with duckdb.connect(":memory:",config={"threads":"1","autoload_known_extensions":"false","autoinstall_known_extensions":"false"}) as conn:
+                  value=conn.execute("SELECT count(*),sum(volume),sum(close) FROM read_parquet(?)",[str(file)]).fetchone()
+              assert value==(3,303,33)
+          assert requests.Request("GET","https://example.invalid").prepare().method=="GET"
+          assert urllib3.util.Timeout(total=1.25).total==1.25
+          libs={p:version(p) for p in ["ib_insync","eventkit","pandas","numpy","pyarrow","duckdb","requests","urllib3"]}
+          pathlib.Path(sys.argv[1]).write_text(json.dumps(dict(architecture=platform.machine(),python=platform.python_version(),versions=libs,rows=value,timezone="UTC",sockets_denied=True,private_inputs=False,production=False,admitted_private_receiver=False,exact_wheels_reused=16),indent=2)+"\n")
+          TEST
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          path: ${{ runner.temp }}/public-columnar-cp311/evidence/
-          name: cp311-arm-columnar-public-evidence
+          path: ${{ runner.temp }}/public-reused-cp311/proof/
+          name: public-cp311-arm-combined-native-proof
           if-no-files-found: error
-          retention-days: 3
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          path: ${{ runner.temp }}/public-columnar-cp311/arrow/*.whl
-          name: cp311-arm-public-pyarrow
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 3
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          path: ${{ runner.temp }}/public-columnar-cp311/duck/*.whl
-          name: cp311-arm-public-duckdb
-          if-no-files-found: error
-          compression-level: 0
           retention-days: 3
