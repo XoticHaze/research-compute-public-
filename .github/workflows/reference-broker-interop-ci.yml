@@ -144,52 +144,69 @@ jobs:
             reference-authority-public.txt \
             reference-authority-grant-expected.json
 
-  public-native-arm-container-ceilings:
+  py311-http-dependency-security-patch:
     if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/public-py311-closure-20261205'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 8
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
-      - name: Read actual public container sandbox ceilings
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11.16'
+      - name: Build and verify the public HTTP dependency delta
         shell: bash
         run: |
           set -euo pipefail
-          d="$RUNNER_TEMP/public-native-sandbox"
-          mkdir -p "$d"
-          image='docker.io/library/python:3.11-slim@sha256:da047cb8f9d1d98e5c070f5300ba9f7274e33b8fc0e5be5ed88740aed1b95ba9'
-          docker pull --platform linux/arm64 "$image"
-          [ "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64 ]
-          docker image inspect --format '{{.Id}}' "$image" > "$d/public-python-image-id.txt"
-          cat > "$d/probe.py" <<'CHECK'
-          import json, os, platform, sys
-          from pathlib import Path
-          base=Path('/sys/fs/cgroup')
-          membership=Path('/proc/self/cgroup').read_text().strip()
-          mounts=[x.partition(' - ') for x in Path('/proc/self/mountinfo').read_text().splitlines()]
-          mounts=[(a.split()[5],b.split()[0]) for a,m,b in mounts if m and a.split()[4]=='/sys/fs/cgroup']
-          assert membership=='0::/' and len(mounts)==1 and mounts[0][1]=='cgroup2' and 'ro' in mounts[0][0].split(',')
-          def val(x):return (base/x).read_text().split()
-          seen={k:val(k) for k in ('memory.max','memory.swap.max','pids.max','cpu.max')}
-          def to_n(v):return int(v) if v.isascii() and v.isdecimal() else None
-          m,=seen['memory.max'];s,=seen['memory.swap.max'];p,=seen['pids.max'];q,t=seen['cpu.max']
-          m,s,p,q,t=map(to_n,(m,s,p,q,t))
-          short=lambda x,lim: x is not None and 0<x<=lim
-          caps=short(m,1024**3) and s==0 and short(p,128) and short(t,1000000) and short(q,t)
-          print(json.dumps({'architecture':platform.machine(),'python':platform.python_version(),'mode':sys.argv[1],
-                            'memory_bytes':m,'swap_max_bytes':s,'pids_max':p,'cpu_quota_us':q,'cpu_period_us':t,
-                            'verified_private_cgroup_v2':True,'sandbox_profile_satisfied':caps,'only_public_input':True},sort_keys=True))
-          assert platform.machine()=='aarch64'
-          assert caps is (sys.argv[1]=='bounded_expected')
+          d="$RUNNER_TEMP/public-http-patch"
+          mkdir -p "$d/pkg" "$d/delivery/wheels"
+          printf '%s\n' requests==2.34.2 urllib3==2.8.0 certifi==2025.11.12 idna==3.11 charset-normalizer==3.4.4 > "$d/pins.txt"
+          python -I -m pip --isolated download --disable-pip-version-check --no-deps --only-binary=:all: --index-url https://pypi.org/simple --dest "$d/pkg" -r "$d/pins.txt"
+          python -I - "$d" <<'VERIFY'
+          import email.parser, hashlib, json, pathlib, platform, re, shutil, sys, urllib.request, zipfile
+          p=pathlib.Path(sys.argv[1]); pins=dict(x.split('==') for x in (p/'pins.txt').read_text().splitlines())
+          assert platform.machine()=='aarch64' and sys.version_info[:3]==(3,11,16)
+          selected={}
+          for f in sorted((p/'pkg').glob('*.whl')):
+              with zipfile.ZipFile(f) as z:
+                  assert z.testzip() is None
+                  m,=[n for n in z.namelist() if n.endswith('.dist-info/METADATA')]
+                  md=email.parser.BytesParser().parsebytes(z.read(m))
+              n=re.sub(r'[-_.]+','-',md['Name'].lower()); v=md['Version']
+              assert n not in selected and pins[n]==v
+              with urllib.request.urlopen(f'https://pypi.org/pypi/{n}/{v}/json',timeout=15) as resp:
+                  m,=[x for x in json.load(resp)['urls'] if x['filename']==f.name and not x['yanked']]
+              observed=hashlib.sha256(f.read_bytes()).hexdigest()
+              assert observed==m['digests']['sha256'] and f.stat().st_size==m['size']
+              selected[n]={'version':v,'filename':f.name,'sha256':observed,'bytes':m['size']}
+              if n in ('requests','urllib3'):
+                  assert f.name.endswith('-py3-none-any.whl')
+                  shutil.copyfile(f,p/'delivery'/'wheels'/f.name)
+          assert set(selected)==set(pins)
+          (p/'lock.txt').write_text(''.join(n+'=='+m['version']+' --hash=sha256:'+m['sha256']+'\n' for n,m in sorted(selected.items())))
+          (p/'delivery'/'publisher-verification.json').write_text(json.dumps(selected,sort_keys=True,indent=2)+'\n')
+          VERIFY
+          python -I -m venv "$d/venv"
+          "$d/venv/bin/python" -I -m pip --isolated --disable-pip-version-check install --no-index --no-cache-dir --require-hashes --find-links "$d/pkg" -r "$d/lock.txt"
+          "$d/venv/bin/python" -I -m pip --isolated check > "$d/delivery/pip-check.txt"
+          "$d/venv/bin/python" -I - "$d/delivery/native-public-http-proof.json" <<'CHECK'
+          from importlib.metadata import version
+          import json, pathlib, platform, socket, sys
+          def block(*args,**kw): raise AssertionError('network disabled in dependency use check')
+          socket.create_connection=block
+          socket.socket.connect=block
+          import requests, urllib3
+          with requests.Session() as session:
+              prepared=session.prepare_request(requests.Request('GET','https://example.invalid/status'))
+              assert prepared.method=='GET' and session.verify is True and prepared.url.endswith('/status')
+          assert urllib3.util.Timeout(total=1.25).total==1.25
+          observed={x:version(x) for x in ('requests','urllib3')}
+          assert observed=={'requests':'2.34.2','urllib3':'2.8.0'}
+          pathlib.Path(sys.argv[1]).write_text(json.dumps(dict(versions=observed,architecture=platform.machine(),python=platform.python_version(),public_only=True,network_during_import_check=False,private_production_test=False),sort_keys=True,indent=2)+'\n')
           CHECK
-          common=(--rm --platform=linux/arm64 --pull=never --cgroupns=private --network=none --read-only --cap-drop ALL --security-opt no-new-privileges --user=65534:65534 --workdir=/tmp --tmpfs /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777)
-          docker run "${common[@]}" -i --memory=1g --memory-swap=1g --pids-limit=128 --cpus=1 "$image" python -I -B - bounded_expected < "$d/probe.py" > "$d/bounded.json"
-          docker run "${common[@]}" -i "$image" python -I -B - uncapped_control < "$d/probe.py" > "$d/uncapped-control.json"
-          rm -- "$d/probe.py"
-          cat "$d/bounded.json" "$d/uncapped-control.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          path: ${{ runner.temp }}/public-native-sandbox/
-          name: public-native-arm-container-ceilings
+          path: ${{ runner.temp }}/public-http-patch/delivery/
+          name: public-python-http-patch-arm64
           if-no-files-found: error
           retention-days: 3
