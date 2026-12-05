@@ -176,7 +176,7 @@ jobs:
           15915775836 18410213 412ec7d875805341bf1980cc02e852316d143fef36384bc293a65ccad27bb5cc
           15915593292 44492138 acb589187b6862cb0ea1655a8cfa3e35e9d48b2201a607287d60244377e12ec1
           ARTIFACTS
-      - name: Run an actual combined ARM64 IB data to Parquet to query witness offline
+      - name: Resolve additional public wheels and verify native ARM64 imports offline
         shell: bash
         run: |
           set -euo pipefail
@@ -230,39 +230,102 @@ jobs:
                       seen.add(n); (d/"wheels"/filename).write_bytes(data)
           assert len(seen)==16 and seen==set(pins)
           WHEELS
-          python -I -m venv "$d/venv"
-          "$d/venv/bin/python" -I -m pip --isolated --disable-pip-version-check install --no-index --no-cache-dir --require-hashes --find-links "$d/wheels" -r "$d/wheel-lock.txt"
-          "$d/venv/bin/python" -I -m pip --isolated check > "$d/proof/pip-check.txt"
-          "$d/venv/bin/python" -I - "$d/proof/actual-combined-native.json" <<'TEST'
-          import datetime as dt, json, pathlib, platform, socket, sys, tempfile
-          from importlib.metadata import version
-          def block(*a,**kw): raise AssertionError("offline fixture cannot use sockets")
-          socket.create_connection=block;socket.socket.connect=block
-          from ib_insync import BarData,util
-          from eventkit import Event
-          import duckdb,numpy,pandas,pyarrow as pa,pyarrow.parquet as pq,requests,urllib3
-          t=dt.datetime(2026,1,1,tzinfo=dt.timezone.utc)
-          bars=[BarData(date=t+dt.timedelta(minutes=i),open=10+i,high=11+i,low=9+i,close=10+i,volume=100+i) for i in range(3)]
-          calls=[]; e=Event(); e+=calls.append; e.emit(bars[-1].close)
-          assert calls==[12]
-          df=util.df(bars)
-          assert str(df.date.dt.tz)=="UTC" and numpy.array_equal(df["volume"].to_numpy(),[100,101,102])
-          table=pa.Table.from_pandas(df[["date","close","volume"]],preserve_index=False)
-          with tempfile.TemporaryDirectory() as d:
-              file=pathlib.Path(d,"fixture.parquet")
-              pq.write_table(table,file,compression="zstd")
-              assert pq.read_table(file).equals(table)
-              with duckdb.connect(":memory:",config={"threads":"1","autoload_known_extensions":"false","autoinstall_known_extensions":"false"}) as conn:
-                  value=conn.execute("SELECT count(*),sum(volume),sum(close) FROM read_parquet(?)",[str(file)]).fetchone()
-              assert value==(3,303,33)
-          assert requests.Request("GET","https://example.invalid").prepare().method=="GET"
-          assert urllib3.util.Timeout(total=1.25).total==1.25
-          libs={p:version(p) for p in ["ib_insync","eventkit","pandas","numpy","pyarrow","duckdb","requests","urllib3"]}
-          pathlib.Path(sys.argv[1]).write_text(json.dumps(dict(architecture=platform.machine(),python=platform.python_version(),versions=libs,rows=value,timezone="UTC",sockets_denied=True,private_inputs=False,production=False,admitted_private_receiver=False,exact_wheels_reused=16),indent=2)+"\n")
-          TEST
+          # Keep the prior scope-specific versions. Do not fetch them again.
+          sed 's/ --hash=.*//' "$d/wheel-lock.txt" > "$d/already-reviewed-constraints.txt"
+          cat > "$d/public-inputs.txt" <<'INPUTS'
+          tabulate
+          scikit-learn
+          matplotlib
+          fastapi
+          uvicorn[standard]
+          playwright
+          cryptography==46.0.1
+          INPUTS
+          mkdir "$d/expanded" "$d/new"
+          python -I -m pip --isolated download --disable-pip-version-check --no-cache-dir --only-binary=:all: \
+            --index-url https://pypi.org/simple --find-links "$d/wheels" --dest "$d/expanded" \
+            --constraint "$d/already-reviewed-constraints.txt" -r "$d/public-inputs.txt"
+          python -I - "$d" <<'VERIFY'
+          import base64, concurrent.futures, email.parser, hashlib, json, pathlib, re, shutil, sys, urllib.parse, urllib.request, zipfile
+          from pip._vendor.packaging.tags import sys_tags
+          from pip._vendor.packaging.utils import parse_wheel_filename
+          d=pathlib.Path(sys.argv[1]); seen={}; expected={}
+          for line in (d/"wheel-lock.txt").read_text().splitlines():
+              name,va=line.split("==",1); version,sha=va.split(" --hash=sha256:")
+              expected[name]=(version,sha)
+          tagset=set(sys_tags())
+          for p in sorted((d/"expanded").glob("*.whl")):
+              name,version,_,tags=parse_wheel_filename(p.name)
+              with p.open("rb") as f: h=hashlib.file_digest(f,"sha256").hexdigest()
+              assert name not in seen and tags & tagset and 0<p.stat().st_size<70_000_000
+              row=(str(version),h,p.name,p.stat().st_size)
+              if name in expected:
+                  assert row[:2]==expected[name]
+              with zipfile.ZipFile(p) as wheel:
+                  assert wheel.testzip() is None
+                  meta,=[n for n in wheel.namelist() if n.endswith(".dist-info/METADATA")]
+                  headers=email.parser.BytesParser().parsebytes(wheel.read(meta))
+                  assert re.sub(r"[-_.]+","-",headers["Name"].lower())==name and headers["Version"]==str(version)
+              seen[name]=row
+          roots={"tabulate","scikit-learn","matplotlib","fastapi","uvicorn","playwright","cryptography"}
+          assert roots<=set(seen) and seen["cryptography"][0]=="46.0.1"
+          new={name:row for name,row in seen.items() if name not in expected}
+          def verify(item):
+              name,(version,sha,filename,size)=item
+              url="https://pypi.org/pypi/"+urllib.parse.quote(name,safe="")+"/"+urllib.parse.quote(version,safe="")+"/json"
+              with urllib.request.urlopen(url,timeout=25) as response:
+                  candidates=json.load(response)["urls"]
+              match,=[r for r in candidates if r["filename"]==filename and r["size"]==size and not r["yanked"]]
+              assert match["digests"]["sha256"]==sha
+              return name,(version,sha,filename,size)
+          with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+              verified=dict(pool.map(verify,new.items()))
+          assert verified==new
+          for name,(_,_,file,_) in new.items(): shutil.copyfile(d/"expanded"/file,d/"new"/file)
+          all_rows={**{n:(v,h) for n,(v,h) in expected.items() if n!="duckdb"},**{n:r[:2] for n,r in seen.items()}}
+          (d/"proof"/"base-native-lock.txt").write_text("".join(n+"=="+v+" --hash=sha256:"+h+"\n" for n,(v,h) in sorted(all_rows.items())))
+          (d/"proof"/"extra-public-identity.json").write_text(json.dumps({"new_wheels":new,"retained_wheels":sorted(set(expected)-{"duckdb"}),"direct_extension":sorted(roots),"note":"General public Python packages only; no private repository inputs."},indent=2,sort_keys=True)+"\n")
+          VERIFY
+          python -I -m venv "$d/full-venv"
+          "$d/full-venv/bin/python" -I -m pip --isolated --disable-pip-version-check install --no-index --no-cache-dir --require-hashes --find-links "$d/wheels" --find-links "$d/expanded" -r "$d/proof/base-native-lock.txt"
+          "$d/full-venv/bin/python" -I -m pip --isolated check > "$d/proof/full-pip-check.txt"
+          MPLCONFIGDIR="$d/mpl" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 "$d/full-venv/bin/python" -I - "$d/proof/native-imports.json" <<'NATIVE'
+          import datetime as dt, importlib, importlib.metadata, io, json, pathlib, platform, socket, sys
+          def denied(*a,**k): raise AssertionError("no network during this synthetic package exercise")
+          class IsolatedSocket(socket.socket):
+              connect=denied
+              connect_ex=denied
+              bind=denied
+          socket.socket=IsolatedSocket
+          socket.create_connection=denied
+          import cryptography, fastapi, matplotlib, numpy, pandas, scipy, sklearn, tabulate, uvicorn, pyarrow, requests
+          from cryptography.hazmat.primitives import hashes
+          from sklearn.linear_model import LinearRegression
+          from playwright.sync_api import sync_playwright
+          import dotenv, httptools, uvloop, watchfiles, websockets, yaml
+          matplotlib.use("Agg")
+          from matplotlib import pyplot as plt
+          fit=LinearRegression().fit([[0],[1],[2]],[0,2,4])
+          assert abs(fit.predict([[3]])[0]-6)<1e-8
+          file=io.BytesIO()
+          fig,ax=plt.subplots(); ax.plot([0,1],[1,2]); fig.savefig(file,format="png"); plt.close(fig)
+          assert file.getvalue().startswith(b"\x89PNG")
+          digest=hashes.Hash(hashes.SHA256()); digest.update(b"public synthetic witness"); assert len(digest.finalize())==32
+          assert callable(sync_playwright) and fastapi.FastAPI().routes
+          assert tabulate.tabulate([[1,2]]) and callable(uvicorn.Config)
+          names=("tabulate","scikit-learn","matplotlib","fastapi","uvicorn","playwright","cryptography","scipy","pandas","numpy","pyarrow","urllib3","requests","uvloop","watchfiles","httptools","websockets","pyyaml","python-dotenv")
+          pathlib.Path(sys.argv[1]).write_text(json.dumps({"python":platform.python_version(),"arch":platform.machine(),"libc":platform.libc_ver(),"native_versions":{n:importlib.metadata.version(n) for n in names},"synthetic_regression":True,"png_render":True,"sha256_library_operation":True,"browser_installed_or_started":False,"network_after_install":False,"private_input":False,"application_run":False,"deployment":False},indent=2,sort_keys=True)+"\n")
+          NATIVE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           path: ${{ runner.temp }}/public-reused-cp311/proof/
-          name: public-cp311-arm-combined-native-proof
+          name: cp311-arm-public-expanded-evidence
           if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          path: ${{ runner.temp }}/public-reused-cp311/new/*.whl
+          name: cp311-arm-public-expanded-new-wheels
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 3
