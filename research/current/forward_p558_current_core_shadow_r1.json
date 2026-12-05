@@ -57,14 +57,14 @@
   "decision_at": "2026-09-11T10:10:57+00:00",
   "forward": {
     "challenger_if_flattened_now": {
-      "annualized_vol": 0.1553976677448478,
-      "cumulative_return": -0.06530983644789845,
-      "days": 58,
+      "annualized_vol": 0.15510791379959765,
+      "cumulative_return": -0.07811791627250808,
+      "days": 60,
       "max_drawdown": -0.13218357429506433,
-      "sharpe_rf0": -1.8104795517492565
+      "sharpe_rf0": -2.1242690045964574
     },
-    "challenger_minus_incumbent_cumulative": 0.008457559437016204,
-    "challenger_minus_matched_cumulative": -0.026454844033683367,
+    "challenger_minus_incumbent_cumulative": 0.005018680282500854,
+    "challenger_minus_matched_cumulative": -0.034605589741878884,
     "challenger_observations": [
       {
         "alt_return": -0.003214412713204884,
@@ -761,6 +761,30 @@
         "net_return": 0.0002755427244814422,
         "post_close_alt_weight": 0.5008897207325566,
         "post_close_core_weight": 0.49911027926744345
+      },
+      {
+        "alt_return": -0.0067522200294654056,
+        "core_return": 0.002785973594670518,
+        "date": "2026-12-03",
+        "entry_endpoint_cost": 0.0,
+        "gross_return": -0.0019916095460159764,
+        "monthly_rebalance_cost": 0.0,
+        "monthly_rebalance_traded_notional": 0.0,
+        "net_return": -0.0019916095460159764,
+        "post_close_alt_weight": 0.4985004213254776,
+        "post_close_core_weight": 0.5014995786745223
+      },
+      {
+        "alt_return": -0.010537031445903122,
+        "core_return": -0.012865516985919178,
+        "date": "2026-12-04",
+        "entry_endpoint_cost": 0.0,
+        "gross_return": -0.011704765963170893,
+        "monthly_rebalance_cost": 0.0,
+        "monthly_rebalance_traded_notional": 0.0,
+        "net_return": -0.011704765963170893,
+        "post_close_alt_weight": 0.4990894317029501,
+        "post_close_core_weight": 0.5009105682970498
       }
     ],
     "comparison_cost_basis": {
@@ -770,19 +794,19 @@
     },
     "first_close": "2026-09-11",
     "incumbent": {
-      "annualized_vol": 0.26074008987849945,
-      "cumulative_return": -0.07376739588491465,
-      "days": 58,
+      "annualized_vol": 0.25753939748211696,
+      "cumulative_return": -0.08313659655500893,
+      "days": 60,
       "max_drawdown": -0.18671538963890089,
-      "sharpe_rf0": -1.1471053556268591
+      "sharpe_rf0": -1.2870285500362733
     },
-    "latest_close": "2026-12-02",
+    "latest_close": "2026-12-04",
     "matched_control_if_flattened_now": {
-      "annualized_vol": 0.12709156798442306,
-      "cumulative_return": -0.038854992414215084,
-      "days": 58,
+      "annualized_vol": 0.12613537700242222,
+      "cumulative_return": -0.0435123265306292,
+      "days": 60,
       "max_drawdown": -0.09368038339608231,
-      "sharpe_rf0": -1.2916984741498236
+      "sharpe_rf0": -1.4185547357968777
     },
     "matched_control_observations": [
       {
@@ -1480,10 +1504,34 @@
         "net_return": 0.0006202102722791962,
         "post_close_alt_weight": 0.4958688955729253,
         "post_close_core_weight": 0.5041311044270746
+      },
+      {
+        "alt_return": 0.00021888907533140767,
+        "core_return": 0.002785973594670518,
+        "date": "2026-12-03",
+        "entry_endpoint_cost": 0.0,
+        "gross_return": 0.0015130362292234793,
+        "monthly_rebalance_cost": 0.0,
+        "monthly_rebalance_traded_notional": 0.0,
+        "net_return": 0.0015130362292234793,
+        "post_close_alt_weight": 0.4952281377428271,
+        "post_close_core_weight": 0.5047718622571729
+      },
+      {
+        "alt_return": 0.00032817829663112086,
+        "core_return": -0.012865516985919178,
+        "date": "2026-12-04",
+        "entry_endpoint_cost": 0.0,
+        "gross_return": -0.00633162784119547,
+        "monthly_rebalance_cost": 0.0,
+        "monthly_rebalance_traded_notional": 0.0,
+        "net_return": -0.00633162784119547,
+        "post_close_alt_weight": 0.49854727668673726,
+        "post_close_core_weight": 0.5014527233132626
       }
     ]
   },
-  "observed_at": "2026-12-04T02:04:27.608286+00:00",
+  "observed_at": "2026-12-05T09:13:53.191750+00:00",
   "operator_note": "Research shadow only. Always display diversification deltas together with capital opportunity cost versus the unchanged incumbent. No allocation, runtime, broker, or live-trading authority.",
   "parent": "P558 / P249+P266",
   "schema": "research.forward_p558_current_core_shadow_r1",
