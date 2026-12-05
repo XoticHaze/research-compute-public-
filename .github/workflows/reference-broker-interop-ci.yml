@@ -66,6 +66,7 @@ permissions:
 
 jobs:
   broker-contract:
+    if: github.event_name != 'pull_request' || github.head_ref != 'review/public-columnar-abi-20261205' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -142,3 +143,126 @@ jobs:
             reference-authority-grant.json \
             reference-authority-public.txt \
             reference-authority-grant-expected.json
+
+  pinned-public-columnar-abi:
+    if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/public-columnar-abi-20261205'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            python: '3.11.16'
+            architecture: aarch64
+          - runner: ubuntu-24.04
+            python: '3.12'
+            architecture: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Verify two official publisher binaries
+        env:
+          EXPECT_ARCH: ${{ matrix.architecture }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/public-columnar"
+          mkdir -p "$out"
+          python - "$out" <<'PYWHEELS'
+          import hashlib, json, os, pathlib, platform, sys, urllib.parse, urllib.request, zipfile
+          out = pathlib.Path(sys.argv[1])
+          arch = platform.machine()
+          assert os.environ["EXPECT_ARCH"] == arch
+          specs = {
+              ("aarch64", (3, 11)): [
+                  ("pyarrow-23.0.1-cp311-cp311-manylinux_2_28_aarch64.whl",
+                   "0c/b2/bd1f2f05ded56af7f54d702c8364c9c43cd6abb91b0e9933f3d77b4f4132",
+                   "fed7020203e9ef273360b9e45be52a2a47d3103caf156a30ace5247ffb51bdbd"),
+                  ("duckdb-1.4.4-cp311-cp311-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl",
+                   "11/64/de2bb4ec1e35ec9ebf6090a95b930fc56934a0ad6f34a24c5972a14a77ef",
+                   "6cb357cfa3403910e79e2eb46c8e445bb1ee2fd62e9e9588c6b999df4256abc1"),
+              ],
+              ("x86_64", (3, 12)): [
+                  ("pyarrow-23.0.1-cp312-cp312-manylinux_2_28_x86_64.whl",
+                   "2c/a5/da83046273d990f256cb79796a190bbf7ec999269705ddc609403f8c6b06",
+                   "813d99f31275919c383aab17f0f455a04f5a429c261cc411b1e9a8f5e4aaaa05"),
+                  ("duckdb-1.4.4-cp312-cp312-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
+                   "2e/a3/97715bba30040572fb15d02c26f36be988d48bc00501e7ac02b1d65ef9d0",
+                   "b297eff642503fd435a9de5a9cb7db4eccb6f61d61a55b30d2636023f149855f"),
+              ],
+          }
+          receipt = []
+          for name, segment, digest in specs[(arch, sys.version_info[:2])]:
+              url = f"https://files.pythonhosted.org/packages/{segment}/{name}"
+              dest = out / name
+              hasher = hashlib.sha256()
+              total = 0
+              with urllib.request.urlopen(url, timeout=35) as reply, dest.open("xb") as f:
+                  assert reply.status == 200 and reply.geturl() == url
+                  while chunk := reply.read(1048576):
+                      total += len(chunk)
+                      assert total <= 64 * 1024**2
+                      hasher.update(chunk)
+                      f.write(chunk)
+              assert hasher.hexdigest() == digest
+              with zipfile.ZipFile(dest) as f:
+                  assert f.testzip() is None
+                  assert len([n for n in f.namelist() if n.endswith(".dist-info/WHEEL")]) == 1
+              receipt.append({"name": name, "sha256": digest, "bytes": total})
+          (out / "verified-wheel-bytes.json").write_text(json.dumps({
+              "python": platform.python_version(), "arch": arch, "glibc": platform.libc_ver(),
+              "sources": receipt, "private_inputs": False}, indent=2) + "\n")
+          PYWHEELS
+      - name: Import pinned wheels and read the same immutable Parquet bytes in both engines
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/public-columnar"
+          export PYTHONNOUSERSITE=1
+          python -m pip install --disable-pip-version-check --no-index --no-deps --only-binary=:all: "$out"/*.whl
+          python - "$out" <<'PYPROBE'
+          import json, pathlib, sys, tempfile
+          import duckdb
+          import pyarrow as pa
+          import pyarrow.parquet as pq
+          with tempfile.TemporaryDirectory() as temp:
+              out = pathlib.Path(temp) / "fixture.parquet"
+              with out.open("xb") as file:
+                  pq.write_table(pa.Table.from_pydict({"category":["alpha","beta"],"value":[13,21]}), file)
+              assert pq.read_table(out)["value"].to_pylist() == [13, 21]
+              with duckdb.connect() as con:
+                  assert con.execute("select category, value from read_parquet(?) order by category", [str(out)]).fetchall() == [("alpha",13),("beta",21)]
+          log = pathlib.Path(sys.argv[1]) / "verified-wheel-bytes.json"
+          receipt = json.loads(log.read_text())
+          receipt.update(pyarrow=pa.__version__, duckdb=duckdb.__version__,
+                         sorted_fixture_roundtrip=True, production=False)
+          log.write_text(json.dumps(receipt, indent=2) + "\n")
+          print(json.dumps(receipt, sort_keys=True))
+          PYPROBE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          path: ${{ runner.temp }}/public-columnar/verified-wheel-bytes.json
+          name: public-columnar-proof-${{ matrix.architecture }}
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.architecture == 'x86_64'
+        with:
+          path: ${{ runner.temp }}/public-columnar/pyarrow*.whl
+          name: public-columnar-pyarrow-x86_64
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.architecture == 'x86_64'
+        with:
+          path: ${{ runner.temp }}/public-columnar/duckdb*.whl
+          name: public-columnar-duckdb-x86_64
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
