@@ -1,4 +1,6 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { verifyReview as verifyPiSignerReview, issueNativeReview, verifyNativeReview, NATIVE_REVIEW_SCHEMA } from "./pi-signer-deploy-review.mjs";
+import { pollPiSignerDeploymentQueue } from "./pi-signer-deploy-queue.mjs";
 import { buildOwnerApprovedPve7Grant, validatePve7SigningRequest,
          pve7Payload, validatePve7IssuedEnvelope,
          PVE7_ENVELOPE, PVE7_SIG_FORMAT } from "./pve7-grant.mjs";
@@ -215,6 +217,18 @@ export class AuthorityState {
         return result;
       });
       return json(envelope);
+    }
+    // Only the private authority DO receives these requests. Exact owner pins,
+    // separate stage/promote scope and the enrolled existing key are mandatory.
+    if (request.method === "POST" && url.pathname === "/pi-signer-native-sign") {
+      const intent=await request.json().catch(()=>null);
+      return json(await issueNativeReview(this.env,intent,this.key.key_id,
+        await this.importPrivate(),this.state.storage));
+    }
+    if (request.method === "POST" && url.pathname === "/pi-signer-native-verify") {
+      const wrapper=await request.json().catch(()=>null);
+      return json(await verifyNativeReview(this.env,wrapper,this.key.key_id,
+        await this.importPublic(),this.state.storage));
     }
     if (request.method === "POST" && url.pathname === "/verify") {
       const wrapper = await request.json().catch(()=>null);
@@ -441,6 +455,18 @@ export default class ReferenceMaintenanceAuthority extends WorkerEntrypoint {
     return validatePve7IssuedEnvelope(envelope, approved);
   }
 
+  // Private RPC. A separate exact owner pin or independently enrolled
+  // external reviewer is required; neither Git authorship nor Pi root signs.
+  async verifyPiSignerDeployReview(wrapper) {
+    if(wrapper?.schema===NATIVE_REVIEW_SCHEMA){
+      const response=await stateStub(this.env).fetch("https://authority-state/pi-signer-native-verify",{
+        method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(wrapper)});
+      if(!response.ok)throw Error("pi_signer_native_review_rejected");
+      return response.json();
+    }
+    return verifyPiSignerReview(this.env,wrapper);
+  }
+
   async authorize(input) {
     const request = new Request("https://authority/authorize", {
       method:"POST",
@@ -457,6 +483,16 @@ export default class ReferenceMaintenanceAuthority extends WorkerEntrypoint {
   }
 
   async scheduled(controller) {
+    if(this.env.PI_SIGNER_BRIDGE_QUEUE_ENABLED==="1"){
+      // Separate action purpose; a queue error must not suppress broker maintenance.
+      try{await pollPiSignerDeploymentQueue(this.env,async intent=>{
+        const response=await stateStub(this.env).fetch("https://authority-state/pi-signer-native-sign",{
+          method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(intent)});
+        if(!response.ok)throw Error("pi_signer_native_review_rejected");
+        return response.json();
+      });}
+      catch{console.warn("PI_SIGNER_DEPLOYMENT_QUEUE_HELD");}
+    }
     if (String(this.env.AUTO_APPLY_ENABLED || "0") !== "1") return;
     const approvedSourceSha = validateSourceSha(this.env.APPROVED_BROKER_SOURCE_SHA);
     const prior = await automationState(this.env);
