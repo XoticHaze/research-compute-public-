@@ -28,9 +28,9 @@
   "entry_date": "2026-10-19",
   "forward_session_clock_semantics": "forward_sessions is legacy inclusive-entry count; elapsed_close_to_close_sessions is the cross-program comparable elapsed clock",
   "forward_sessions": 1,
-  "generated_at": "2026-12-05T05:39:54.687203+00:00",
+  "generated_at": "2026-12-08T09:25:41.738713+00:00",
   "latest_common_market_date": "2026-10-19",
-  "market_data_asof": "2026-12-04",
+  "market_data_asof": "2026-12-07",
   "market_sessions_observed_including_entry": 1,
   "positions": {
     "hedged_challenger": {
@@ -141,7 +141,7 @@
     }
   },
   "source": {
-    "panel_sha256": "27a4b49b4225452d9386b8360e29a6bfa379be516cdec6590a11a1427e703681",
+    "panel_sha256": "df2accdb305cecc29bc84a2717230ee5349d8319c72ef5c8e96ed879a1d80f0a",
     "provider": "Yahoo Finance via yfinance; research-only public data",
     "symbols": [
       "AVDV",
