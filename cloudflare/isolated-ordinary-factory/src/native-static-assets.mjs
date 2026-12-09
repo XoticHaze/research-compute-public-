@@ -1,3 +1,4 @@
+import {boundedPlan} from './native-static-bounded-plan.mjs';
 // Source-only native Static Assets transport for the existing factory.
 // No public/private source retrieval, queue dispatch, token issuance or promotion.
 // First admission is an isolated managed canary, NOT the neutral Studio account.
@@ -36,7 +37,7 @@ export async function prepareAssetManifest(t,entries,readBytes){
     manifest[e.path]={hash,size:e.bytes};
     const prior=parts.get(hash);
     requireThat(!prior||prior.sha256===e.sha256&&prior.mime===MIME[extension(e.path)],'asset_content_id_collision');
-    parts.set(hash,{data,mime:MIME[extension(e.path)],sha256:e.sha256});
+    if(!prior)parts.set(hash,{path:e.path,bytes:e.bytes,hash,mime:MIME[extension(e.path)],sha256:e.sha256});
   }
   requireThat(Object.hasOwn(manifest,'/index.html'),'asset_index_required');
   return {manifest,parts,total};
@@ -60,17 +61,25 @@ export async function uploadAssetSet(t,entries,readBytes,admin,fetcher=fetch){
   const init=await request(fetcher,'/workers/scripts/'+TARGET+'/assets-upload-session',admin,{manifest},[200,201]);
   const {jwt,buckets}=init.result;
   requireThat(jwtLike(jwt)&&Array.isArray(buckets)&&buckets.length<=MAX_FILES,'asset_upload_session_invalid');
-  const seen=new Set();
-  // Validate the entire provider plan before sending any asset bytes.
-  for(const bucket of buckets){
-    requireThat(Array.isArray(bucket)&&bucket.length>0&&bucket.length<=MAX_FILES,'asset_bucket_invalid');
-    for(const h of bucket){requireThat(HEX32.test(h)&&parts.has(h)&&!seen.has(h),'asset_bucket_unknown_or_duplicate');seen.add(h);}
-  }
+  // Exact provider plan, with the original canary bounds. Production admission
+  // may supply a larger pre-pinned manifest separately; do not expand target.
+  let plan;
+  try {
+    const rows=entries.map(e=>({...e,hash:manifest[e.path].hash,mime:MIME[extension(e.path)]}));
+    plan=boundedPlan(rows,buckets,{maxFiles:MAX_FILES,maxFileBytes:MAX_FILE,
+      maxTotalBytes:MAX_TOTAL,maxBucketEncodedBytes:4*Math.ceil(MAX_TOTAL/3)+MAX_FILES*4,maxBucketObjects:MAX_FILES});
+  } catch(e) {throw Error('asset_bucket_plan_rejected');}
   let completion=buckets.length===0?jwt:null;
   for(let i=0;i<buckets.length;i++){
     const form=new FormData();
-    for(const h of buckets[i]){
-      const x=parts.get(h);form.append(h,new Blob([x.data],{type:x.mime}),h);
+    for(const x of plan.buckets[i].files){
+      // Re-read only the current bucket, from the same immutable source, and
+      // revalidate the bytes before any multipart request for this bucket.
+      const bytes=await readBytes(x.path,x.bytes);
+      requireThat(bytes instanceof Uint8Array&&bytes.length===x.bytes&&await digest(bytes)===x.sha256,'asset_bucket_source_drift');
+      const data=base64(bytes);
+      requireThat((await digest(enc.encode(data+extension(x.path)))).slice(0,32)===x.hash,'asset_bucket_content_id_drift');
+      form.append(x.hash,new Blob([data],{type:x.mime}),x.hash);
     }
     const r=await request(fetcher,'/workers/assets/upload?base64=true',jwt,form,[200,201]);
     if(i===buckets.length-1){requireThat(r.status===201&&jwtLike(r.result.jwt),'asset_completion_missing');completion=r.result.jwt;}
@@ -78,7 +87,7 @@ export async function uploadAssetSet(t,entries,readBytes,admin,fetcher=fetch){
   }
   requireThat(jwtLike(completion),'asset_completion_invalid');
   // Returned only to same runtime caller. Never serialize this object in a receipt.
-  return {completion,asset_count:entries.length,asset_bytes:total,uploaded_hash_count:seen.size};
+  return {completion,asset_count:entries.length,asset_bytes:total,uploaded_hash_count:plan.missingObjects};
 }
 export function staticVersionMetadata(completion,releaseDigest){
   requireThat(jwtLike(completion)&&HEX64.test(releaseDigest),'static_version_metadata_invalid');

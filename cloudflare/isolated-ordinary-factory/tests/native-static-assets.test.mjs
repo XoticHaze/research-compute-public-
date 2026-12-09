@@ -76,3 +76,23 @@ test('off-traffic version only, Worker-first asset config and no bearer in recei
   assert.equal(receipt.version_readback_verified,false);
   assert.ok(!JSON.stringify(receipt).includes(done));
 });
+
+test('preflight retains content metadata, not whole-release base64 payloads',async()=>{
+  const x=await prepareAssetManifest(target,entries,read);
+  assert.equal(x.parts.get(hash).path,'/index.html');
+  assert.equal(x.parts.get(hash).bytes,bytes.length);
+  assert.equal(Object.hasOwn(x.parts.get(hash),'data'),false);
+});
+test('provider cache hit avoids re-reading asset content for upload',async()=>{
+  let reads=0;
+  const x=await uploadAssetSet(target,entries,async()=>{reads++;return bytes;},admin,async()=>resp(200,{jwt:done,buckets:[]}));
+  assert.equal(reads,1);assert.equal(x.uploaded_hash_count,0);
+});
+test('changed immutable source on bucket reread fails before upload',async()=>{
+  let reads=0,calls=0;
+  const changed=new Uint8Array(bytes);changed[0]^=1;
+  await assert.rejects(uploadAssetSet(target,entries,async()=>++reads===1?bytes:changed,admin,async()=>{
+    calls++;return resp(200,{jwt:upload,buckets:[[hash]]});
+  }),/asset_bucket_source_drift/);
+  assert.equal(reads,2);assert.equal(calls,1);
+});
