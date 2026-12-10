@@ -443,16 +443,6 @@ jobs:
           print('MMIBKR_SOURCE_TRANSPORT=' + node['source_transport'])
           PY
 
-      - name: Build exact private MM-IBKR bot image
-        run: |
-          set -euo pipefail
-          docker build             -f "$PRIVATE_SOURCE_ROOT/Dockerfile.bot"             --target bot             -t "mmibkr-cloud:${GITHUB_RUN_ID}"             "$PRIVATE_SOURCE_ROOT" >/dev/null
-
-      - name: Validate private hostless/runtime contracts in exact image
-        run: |
-          set -euo pipefail
-          docker run --rm "mmibkr-cloud:${GITHUB_RUN_ID}"             python -m unittest -v               tests.test_selected_runtime_execution_roll_v1               tests.test_selected_runtime_execution_expiry_guard_v1               tests.test_selected_runtime_futures_roll_maintenance_v1               tests.test_selected_runtime_signal_history_contract_v1               tests.test_runtime_market_data_cache_cursor_v1               tests.test_runtime_market_data_cache_checkpoint_v1               tests.test_selected_runtime_cloud_runner_dry_plan_v1               tests.test_selected_runtime_boundary_snapshot_hydrator_v1               tests.test_selected_runtime_cloud_natural_evaluator_v1               tests.test_selected_runtime_cloud_cycle_v1               tests.test_selected_runtime_cloud_daemon_v1               tests.test_cloud_operator_snapshot_v1               tests.test_ibkr_remote_selected_runtime_boundary_slot_v1               tests.test_ibkr_remote_selected_runtime_paper_execute_slot_v1               tests.test_mmibkr_cloud_source_producer_v1               tests.test_mmibkr_cloud_source_relay_v1               tests.test_ibkr_remote_warm_read_v1
-
       - name: Prepare checkpoint restore directory
         run: |
           set -euo pipefail
@@ -466,6 +456,16 @@ jobs:
           path: ${{ runner.temp }}/mmibkr-checkpoint
           key: ${{ env.EXPECTED_PREDECESSOR_CHECKPOINT_KEY }}
           fail-on-cache-miss: true
+
+      - name: Build exact private MM-IBKR bot image
+        run: |
+          set -euo pipefail
+          docker build             -f "$PRIVATE_SOURCE_ROOT/Dockerfile.bot"             --target bot             -t "mmibkr-cloud:${GITHUB_RUN_ID}"             "$PRIVATE_SOURCE_ROOT" >/dev/null
+
+      - name: Validate private hostless/runtime contracts in exact image
+        run: |
+          set -euo pipefail
+          docker run --rm "mmibkr-cloud:${GITHUB_RUN_ID}"             python -m unittest -v               tests.test_selected_runtime_execution_roll_v1               tests.test_selected_runtime_execution_expiry_guard_v1               tests.test_selected_runtime_futures_roll_maintenance_v1               tests.test_selected_runtime_signal_history_contract_v1               tests.test_runtime_market_data_cache_cursor_v1               tests.test_runtime_market_data_cache_checkpoint_v1               tests.test_selected_runtime_cloud_runner_dry_plan_v1               tests.test_selected_runtime_boundary_snapshot_hydrator_v1               tests.test_selected_runtime_cloud_natural_evaluator_v1               tests.test_selected_runtime_cloud_cycle_v1               tests.test_selected_runtime_cloud_daemon_v1               tests.test_cloud_operator_snapshot_v1               tests.test_ibkr_remote_selected_runtime_boundary_slot_v1               tests.test_ibkr_remote_selected_runtime_paper_execute_slot_v1               tests.test_mmibkr_cloud_source_producer_v1               tests.test_mmibkr_cloud_source_relay_v1               tests.test_ibkr_remote_warm_read_v1
 
       - name: Restore latest sanitized checkpoint cache
         id: restore-cache
