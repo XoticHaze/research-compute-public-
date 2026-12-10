@@ -261,6 +261,8 @@ $('initialize').onclick=()=>show(async()=>{const code=$('activation').value;$('a
 return api('initialize',{activation_code:code,confirm_first_issue:true})},'result','Initialize signer');
 $('enroll').onclick=()=>show(async()=>{const code=$('enroll-code').value;$('enroll-code').value='';
 return api('enroll',{activation_code:code,pi_enrolled_public_key_sha256:$('key-fp').value.trim(),confirm_independently_enrolled_on_pi:true})},'result','Enroll signer');
+let signingAction=null;
+const syncOwnerReviews=()=>refreshReview.forEach(sync=>sync());
 function bindReview(cfg){
  const input=$(cfg.input), checkbox=$(cfg.checkbox), submit=$(cfg.submit), load=$(cfg.load);
  const output=$(cfg.output), freshness=$(cfg.freshness), receipt=$(cfg.receiptId), checkReceipt=$(cfg.receiptButton);
@@ -284,9 +286,9 @@ function bindReview(cfg){
  function sync(){
   const req=parse(), [state,message]=localState(req);
   if(freshness.textContent!==message)freshness.textContent=message;
-  if(state!=='fresh')checkbox.checked=false;
-  submit.disabled=busy||state!=='fresh'||!checkbox.checked;
-  checkbox.disabled=busy||state!=='fresh';
+  if(state!=='fresh'||signingAction!==null)checkbox.checked=false;
+  submit.disabled=busy||signingAction!==null||state!=='fresh'||!checkbox.checked;
+  checkbox.disabled=busy||signingAction!==null||state!=='fresh';
   input.disabled=busy;
   load.disabled=busy;
   checkReceipt.disabled=busy;
@@ -320,6 +322,7 @@ function bindReview(cfg){
  };
  submit.onclick=async()=>{
   if(busy)return;
+  if(signingAction!==null){sync();output.textContent='Another owner approval is in progress on this page. Review this exact proposal again once it completes.';return;}
   const req=parse(),[state,message]=localState(req);
   if(state!=='fresh'){sync();output.textContent='Sign and dispatch '+cfg.operation+' blocked: '+message;return;}
   if(!checkbox.checked){output.textContent='Sign and dispatch '+cfg.operation+' blocked: Exact owner review required.';return;}
@@ -327,15 +330,17 @@ function bindReview(cfg){
   // Record the attempt before any network request, including unknown outcomes.
   // This protects the loaded page; the independent signer still decides replay.
   attempted.add(req.request_id);lastAttempt=req.request_id;
-  busy=true;checkbox.checked=false;sync();
-  await show(async()=>{
+  // Root release and BOT-only rejoin have distinct server grants, but not
+  // parallel submit buttons on this page. This is not native serialization.
+  busy=true;signingAction=cfg.action;syncOwnerReviews();
+  try{await show(async()=>{
    try{return await api(cfg.approve,{request:req,[cfg.confirm]:true})}
    catch(e){
     if(e.serverCode===cfg.stale){rejected=req.request_id;throw Error(errorText(e))}
     throw Error(e.message+' Check this request\\'s receipt before trying again; a missing response does not prove nothing was dispatched.');
    }
-  },cfg.output,'Sign and dispatch '+cfg.operation);
-  busy=false;sync();
+  },cfg.output,'Sign and dispatch '+cfg.operation)}
+  finally{busy=false;signingAction=null;syncOwnerReviews()}
  };
  checkReceipt.onclick=async()=>{
   if(busy)return;
@@ -356,7 +361,7 @@ const refreshReview=[
   receiptLabel:'Check native bot-only rejoin receipt',receipt:'rejoin-receipt',proposal:'rejoin-proposal',approve:'approve-rejoin',
   confirm:'approve_exact_bot_rejoin',stale:'pi_owner_cloud_bot_rejoin_not_fresh'})
 ];
-if(typeof window!=='undefined')window.setInterval(()=>refreshReview.forEach(sync=>sync()),1000);
+if(typeof window!=='undefined')window.setInterval(syncOwnerReviews,1000);
 refresh();`;
 const noStore={headers:{'content-type':'text/html; charset=utf-8','cache-control':'private, no-store',
 'x-content-type-options':'nosniff','referrer-policy':'no-referrer',

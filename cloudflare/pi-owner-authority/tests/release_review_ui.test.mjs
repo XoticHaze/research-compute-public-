@@ -18,7 +18,7 @@ function setup() {
   class BrowserDate extends Date { static now(){ return now; } }
   const elements = {};
   const calls = [];
-  let mode = 'ready';
+  let mode = 'ready', finishRoot;
   const element = () => ({
     children: [],
     append(...items) { this.children.push(...items); },
@@ -34,9 +34,14 @@ function setup() {
     if (path === '/api/status') return response({ initialized: true });
     if (path === '/api/storage-proposal')
       return response({ error: 'history_storage_disabled' }, 403);
-    if (path === '/api/rejoin-proposal')
+    if (path === '/api/rejoin-proposal') {
+      if (mode === 'root-pending') return response({ request: {...proposal,action:'pi.bot.rejoin_existing',
+        request_id:'fixture-rejoin-other-operation'} });
       return response({ error: 'pi_owner_cloud_bot_rejoin_not_fresh' }, 403);
+    }
+    if (path === '/api/approve-rejoin') return response({ dispatched: true });
     if (path === '/api/approve-root') {
+      if (mode === 'root-pending') await new Promise(r=>{ finishRoot=r; });
       if (mode === 'approve-stale') return response({ error: 'pi_owner_cloud_root_release_not_fresh' }, 403);
       if (mode === 'network') throw Error('Offline');
       return response({ dispatched: true });
@@ -50,7 +55,7 @@ function setup() {
   };
   new Function('document', 'fetch', 'Date', 'window', code)({ getElementById: get, createElement: element }, receive, BrowserDate,
     {setInterval(fn){ tick=fn; }});
-  return { get, calls, setMode: (next) => { mode = next; }, moveClock: (next) => { now=next;tick(); } };
+  return { get, calls, finishRoot:()=>finishRoot(), setMode: (next) => { mode = next; }, moveClock: (next) => { now=next;tick(); } };
 }
 test('root form links the exact commit and labels the manifest digest', async () => {
   const { get } = setup();
@@ -229,4 +234,34 @@ test('paste cannot enable a different operation or malformed request identity', 
     assert.equal(get(submit).disabled,true);
   }
   assert.ok(!calls.some(c=>c.path.startsWith('/api/approve-')));
+});
+
+
+test('root and rejoin approval cannot overlap in the existing browser page', async () => {
+  const { get, calls, setMode, finishRoot }=setup();
+  setMode('root-pending');
+  await get('load-proposal').onclick();
+  await get('load-rejoin').onclick();
+  get('rejoin-approved').checked=true;
+  get('rejoin-approved').onchange();
+  assert.equal(get('approve-rejoin').disabled,false);
+  get('approved').checked=true;
+  get('approved').onchange();
+  const pending=get('approve').onclick();
+  try {
+    await get('approve-rejoin').onclick();
+    assert.equal(calls.filter(c=>c.path==='/api/approve-rejoin').length,0);
+    assert.equal(get('approve-rejoin').disabled,true);
+    assert.equal(get('rejoin-approved').checked,false);
+    await get('receipt').onclick();  // root's own busy state prevents a conflicting local read
+  } finally {
+    finishRoot();
+    await pending;
+  }
+  assert.equal(get('approve-rejoin').disabled,true);
+  get('rejoin-approved').checked=true;
+  get('rejoin-approved').onchange();
+  await get('approve-rejoin').onclick();
+  assert.equal(calls.filter(c=>c.path==='/api/approve-root').length,1);
+  assert.equal(calls.filter(c=>c.path==='/api/approve-rejoin').length,1);
 });
