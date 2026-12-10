@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import test from 'node:test';
 
 const source = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
-const code = source.split('const client=' + String.fromCharCode(96))[1]
+const rawClient = source.split('const client=' + String.fromCharCode(96))[1]
   .split(String.fromCharCode(96) + ';\nconst noStore')[0];
+// Cook the worker template literal before running its browser script.
+const code = Function('return ' + String.fromCharCode(96) + rawClient + String.fromCharCode(96))();
 const proposal = {
   action: 'pi.release.apply', node_id: 'test-pi',
   source_repo: 'XoticHaze/CommandCenter', source_sha: 'a'.repeat(40),
@@ -108,7 +110,7 @@ test('expiry boundary drops confirmation, blocks POST and leaves receipt usable'
   assert.equal(get('approved').checked,false);
   assert.equal(get('approve').disabled,true);
   await get('approve').onclick();
-  assert.match(get('result').textContent,/Expired at.*fresh root release proposal/);
+  assert.match(get('result').textContent,/Signing window closed.*check its native receipt first/);
   assert.ok(!calls.some(({path})=>path==='/api/approve-root'));
   assert.equal(get('rid').value,proposal.request_id);
   await get('receipt').onclick();
@@ -118,7 +120,7 @@ test('already expired proposal returned after load never allows approval', async
   const {get, calls, moveClock}=setup();
   moveClock(Date.parse(proposal.expires_at)+1);
   await get('load-proposal').onclick();
-  assert.match(get('result').textContent,/Expired at/);
+  assert.match(get('result').textContent,/Signing window closed/);
   get('approved').checked=true;
   await get('approve').onclick();
   assert.ok(!calls.some(({path})=>path==='/api/approve-root'));
@@ -154,4 +156,19 @@ test('receipt operations preserve other result surfaces and report their own err
   await get('rejoin-receipt').onclick();
   assert.equal(get('result').textContent,root);
   assert.match(get('rejoin-result').textContent,/Check native bot-only rejoin receipt failed/);
+});
+
+test('a dispatched request that expires keeps the same receipt reachable without replay', async () => {
+  const { get, calls, moveClock } = setup();
+  await get('load-proposal').onclick();
+  get('approved').checked = true;
+  await get('approve').onclick();
+  moveClock(Date.parse(proposal.expires_at)+1);
+  assert.match(get('root-freshness').textContent, /A missing receipt does not prove failure/);
+  assert.match(get('result').textContent, /dispatched/);
+  get('approved').checked = true;
+  await get('approve').onclick();
+  await get('receipt').onclick();
+  assert.equal(calls.filter(c => c.path === '/api/approve-root').length,1);
+  assert.ok(calls.at(-1).path.includes(encodeURIComponent(proposal.request_id)));
 });

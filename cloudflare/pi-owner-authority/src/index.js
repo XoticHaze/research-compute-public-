@@ -271,7 +271,7 @@ function bindReview(cfg){
   const expiry=typeof req.expires_at==='string'?Date.parse(req.expires_at):NaN;
   if(!Number.isFinite(expiry))return ['invalid','Invalid expiry. Load a fresh '+cfg.operation+' proposal.'];
   const remaining=expiry-Date.now(), at=new Date(expiry).toISOString();
-  if(remaining<=0)return ['expired','Expired at '+at+'. Prepare and load a fresh '+cfg.operation+' proposal; do not replay this one.'];
+  if(remaining<=0)return ['expired','Signing window closed at '+at+'. If this request was dispatched, check its native receipt first. A missing receipt does not prove failure. Do not replay this request.'];
   if(rejected===req.request_id)return ['rejected','Signer rejected freshness. Load a fresh '+cfg.operation+' proposal; do not replay this one.'];
   const seconds=Math.ceil(remaining/1000);
   return ['fresh','Expires '+at+' · about '+Math.floor(seconds/60)+'m '+(seconds%60)+'s left (browser clock; signer decides).'];
