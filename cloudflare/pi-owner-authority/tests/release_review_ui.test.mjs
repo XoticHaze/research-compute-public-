@@ -22,7 +22,8 @@ function setup() {
   const element = () => ({
     children: [],
     append(...items) { this.children.push(...items); },
-    replaceChildren(...items) { this.children = items; },
+    set textContent(value) { this.children=[]; this._text=String(value); },
+    get textContent() { return this._text; },
   });
   const get = (id) => elements[id] ??= element();
   const receive = async (path, options) => {
@@ -171,4 +172,61 @@ test('a dispatched request that expires keeps the same receipt reachable without
   await get('receipt').onclick();
   assert.equal(calls.filter(c => c.path === '/api/approve-root').length,1);
   assert.ok(calls.at(-1).path.includes(encodeURIComponent(proposal.request_id)));
+});
+
+test('a lost approval response cannot make the same ID signable again in the loaded tab', async () => {
+  const { get, calls, setMode } = setup();
+  await get('load-proposal').onclick();
+  const enter = async () => { get('approved').checked=true;get('approved').onchange();await get('approve').onclick(); };
+  setMode('network');
+  await enter();
+  assert.equal(calls.filter(c=>c.path==='/api/approve-root').length,1);
+  setMode('ready');
+  await enter();
+  assert.equal(calls.filter(c=>c.path==='/api/approve-root').length,1);
+  assert.match(get('result').textContent,/already attempted.*native receipt/i);
+  await get('load-proposal').onclick();
+  await enter();
+  assert.equal(calls.filter(c=>c.path==='/api/approve-root').length,1);
+  await get('receipt').onclick();
+  assert.ok(calls.at(-1).path.includes(encodeURIComponent(proposal.request_id)));
+
+  const fresh = { ...proposal, request_id: 'ccpi2-'+'c'.repeat(64)+'-'+'e'.repeat(16) };
+  get('request').value=JSON.stringify(fresh);
+  get('request').oninput();
+  await enter();
+  const p = calls.filter(c=>c.path==='/api/approve-root');
+  assert.equal(p.length,2);
+  assert.deepEqual(JSON.parse(p[1].options.body),{request:fresh,approve_exact_release:true});
+});
+
+test('a failed reload does not discard the receipt locator of an attempted request', async () => {
+  const { get, calls, setMode } = setup();
+  await get('load-proposal').onclick();
+  get('approved').checked=true;
+  setMode('network');
+  await get('approve').onclick();
+  setMode('access');
+  await get('load-proposal').onclick();
+  assert.equal(get('request').value,'');
+  assert.equal(get('rid').value,proposal.request_id);
+  assert.equal(get('approve').disabled,true);
+  await get('receipt').onclick();
+  assert.ok(calls.at(-1).path.includes(encodeURIComponent(proposal.request_id)));
+});
+
+test('paste cannot enable a different operation or malformed request identity', async () => {
+  const { get, calls } = setup();
+  const models = [
+    ['request','approved','approve',{...proposal,action:'pi.bot.rejoin_existing'}],
+    ['request','approved','approve',{...proposal,request_id:'a?b'}],
+    ['rejoin-request','rejoin-approved','approve-rejoin',proposal],
+  ];
+  for(const [input,box,submit,packet] of models){
+    get(input).value=JSON.stringify(packet);get(input).oninput();
+    get(box).checked=true;get(box).onchange();
+    await get(submit).onclick();
+    assert.equal(get(submit).disabled,true);
+  }
+  assert.ok(!calls.some(c=>c.path.startsWith('/api/approve-')));
 });

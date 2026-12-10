@@ -229,7 +229,7 @@ async function show(fn,target='result',step='Owner action'){
 }
 function showRootReview(req){
  const summary=$('release-summary');
- summary.replaceChildren();
+ summary.textContent='';
  summary.hidden=!req;
  if(!req)return;
  function row(label,value,href){
@@ -264,15 +264,20 @@ return api('enroll',{activation_code:code,pi_enrolled_public_key_sha256:$('key-f
 function bindReview(cfg){
  const input=$(cfg.input), checkbox=$(cfg.checkbox), submit=$(cfg.submit), load=$(cfg.load);
  const output=$(cfg.output), freshness=$(cfg.freshness), receipt=$(cfg.receiptId), checkReceipt=$(cfg.receiptButton);
- let busy=false, rejected=null;
+ const attempted=new Set();
+ let busy=false, rejected=null, lastAttempt=null;
  const parse=()=>{try{return JSON.parse(input.value)}catch{return null}};
  function localState(req){
   if(!req)return ['empty','Load or enter an exact '+cfg.operation+' request.'];
+  if(req.action!==cfg.action||typeof req.request_id!=='string'||!/^[A-Za-z0-9._:-]{6,100}$/.test(req.request_id))
+   return ['invalid','That is not an exact '+cfg.operation+' request. Load the matching proposal.'];
   const expiry=typeof req.expires_at==='string'?Date.parse(req.expires_at):NaN;
   if(!Number.isFinite(expiry))return ['invalid','Invalid expiry. Load a fresh '+cfg.operation+' proposal.'];
   const remaining=expiry-Date.now(), at=new Date(expiry).toISOString();
   if(remaining<=0)return ['expired','Signing window closed at '+at+'. If this request was dispatched, check its native receipt first. A missing receipt does not prove failure. Do not replay this request.'];
   if(rejected===req.request_id)return ['rejected','Signer rejected freshness. Load a fresh '+cfg.operation+' proposal; do not replay this one.'];
+  if(attempted.has(req.request_id))
+   return ['attempted','Already attempted this exact request in this page. Check its native receipt; do not replay it.'];
   const seconds=Math.ceil(remaining/1000);
   return ['fresh','Expires '+at+' · about '+Math.floor(seconds/60)+'m '+(seconds%60)+'s left (browser clock; signer decides).'];
  }
@@ -298,7 +303,7 @@ function bindReview(cfg){
  checkbox.onchange=sync;
  load.onclick=async()=>{
   if(busy)return;
-  busy=true;checkbox.checked=false;input.value='';receipt.value='';
+  busy=true;checkbox.checked=false;input.value='';receipt.value=lastAttempt??'';
   if(cfg.summary)showRootReview(null);
   sync();
   output.textContent='Load '+cfg.operation+'…';
@@ -319,6 +324,9 @@ function bindReview(cfg){
   if(state!=='fresh'){sync();output.textContent='Sign and dispatch '+cfg.operation+' blocked: '+message;return;}
   if(!checkbox.checked){output.textContent='Sign and dispatch '+cfg.operation+' blocked: Exact owner review required.';return;}
   receipt.value=req.request_id;
+  // Record the attempt before any network request, including unknown outcomes.
+  // This protects the loaded page; the independent signer still decides replay.
+  attempted.add(req.request_id);lastAttempt=req.request_id;
   busy=true;checkbox.checked=false;sync();
   await show(async()=>{
    try{return await api(cfg.approve,{request:req,[cfg.confirm]:true})}
@@ -339,11 +347,11 @@ function bindReview(cfg){
  return sync;
 }
 const refreshReview=[
- bindReview({operation:'root release',input:'request',checkbox:'approved',submit:'approve',load:'load-proposal',
+ bindReview({operation:'root release',action:'pi.release.apply',input:'request',checkbox:'approved',submit:'approve',load:'load-proposal',
   output:'result',freshness:'root-freshness',receiptId:'rid',receiptButton:'receipt',
   receiptLabel:'Check native root receipt',receipt:'receipt',proposal:'proposal',approve:'approve-root',
   confirm:'approve_exact_release',stale:'pi_owner_cloud_root_release_not_fresh',summary:true}),
- bindReview({operation:'bot-only rejoin',input:'rejoin-request',checkbox:'rejoin-approved',submit:'approve-rejoin',load:'load-rejoin',
+ bindReview({operation:'bot-only rejoin',action:'pi.bot.rejoin_existing',input:'rejoin-request',checkbox:'rejoin-approved',submit:'approve-rejoin',load:'load-rejoin',
   output:'rejoin-result',freshness:'rejoin-freshness',receiptId:'rejoin-rid',receiptButton:'rejoin-receipt',
   receiptLabel:'Check native bot-only rejoin receipt',receipt:'rejoin-receipt',proposal:'rejoin-proposal',approve:'approve-rejoin',
   confirm:'approve_exact_bot_rejoin',stale:'pi_owner_cloud_bot_rejoin_not_fresh'})
