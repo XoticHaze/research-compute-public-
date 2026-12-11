@@ -798,12 +798,12 @@ export async function readPiStorageConsentReceipt(env, requestId) {
     + path + '?ref=pi-node-outbox';
   const response = await fetch(url, {redirect:'manual',
     headers:{authorization:'Bearer ' + token, accept:'application/vnd.github+json',
-      'x-github-api-version':'2022-11-28'}});
+      'x-github-api-version':'2022-11-28','user-agent':'commandcenter-pi-owner-authority-v1'}});
   if (response.status === 404) {
     return {schema:'commandcenter.pi.history_storage_consent_projection.v1',
       request_id:requestId, status:'PENDING', root_receipt_verified:false};
   }
-  if (!response.ok) throw new Error('pi_owner_history_storage_receipt_unavailable');
+  if (!response.ok) throw new Error('pi_owner_history_storage_receipt_http_'+response.status);
   const file = await response.json();
   if (!SHA40.test(file?.sha || '') || file.encoding !== 'base64'
       || typeof file.content !== 'string' || file.size > 8192) {

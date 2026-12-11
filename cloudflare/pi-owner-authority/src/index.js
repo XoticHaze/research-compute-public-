@@ -158,8 +158,8 @@ async function readPendingHistoryStorage(env) {
   const remote=await fetch('https://api.github.com/repos/XoticHaze/CommandCenter-gate-control/'
     +'contents/pi-node/storage-consent-proposal.json?ref=pi-node-inbox',
     {headers:{authorization:'Bearer '+token,accept:'application/vnd.github+json',
-       'x-github-api-version':'2022-11-28'},redirect:'manual'});
-  if(!remote.ok) throw Error('pi_owner_storage_proposal_unavailable');
+       'x-github-api-version':'2022-11-28','user-agent':'commandcenter-pi-owner-authority-v1'},redirect:'manual'});
+  if(!remote.ok) throw Error('pi_owner_storage_proposal_http_'+remote.status);
   const file=await remote.json();
   if(!/^[a-f0-9]{40}$/.test(String(file?.sha||''))
       || file.encoding!=='base64'||!Number.isInteger(file.size)
@@ -287,8 +287,8 @@ I approve only this exact existing bot restart, not Gateway restart or trading a
 <button id="rejoin-receipt">Check bot rejoin receipt</button>
 <pre id="rejoin-result" role="status" aria-live="polite"></pre></section>
 
-<section><h2>Lossless history storage consent (separately owner-approved)</h2>
-<p>Exact apply or revoke of identical 14TH27A/27B history-maintenance consent; no immediate sweep, protected release or live trading. Revocation stops new batches, but does not interrupt an already admitted batch. Disabled unless independently enabled.</p>
+<section><h2>Storage maintenance authorization</h2>
+<p>Only byte-identical 14TH27A/27B history deduplication. This is separate from software installation, Gateway/BOT recovery and trading permission. The current release uses a time-limited signed maintenance consent; approval enables the installed timer, not immediate cleanup. Revocation stops new batches, not a batch already running. Standing automated renewal is not yet installed.</p>
 <button id="load-storage">Load non-executing consent proposal</button>
 <label>Exact fresh typed request</label><textarea id="storage-request" spellcheck="false"></textarea>
 <p><label><input id="storage-approved" type="checkbox" style="width:auto"> I approve this exact apply or revoke action, installed release, helper, lossless scope and expiry.</label></p>
