@@ -57,14 +57,14 @@
   "decision_at": "2026-09-11T10:10:57+00:00",
   "forward": {
     "challenger_if_flattened_now": {
-      "annualized_vol": 0.1513568709116676,
-      "cumulative_return": -0.08394794995600263,
-      "days": 63,
+      "annualized_vol": 0.15184411896980807,
+      "cumulative_return": -0.09285408546104357,
+      "days": 64,
       "max_drawdown": -0.13218357429506433,
-      "sharpe_rf0": -2.2407172997145115
+      "sharpe_rf0": -2.449970621548605
     },
-    "challenger_minus_incumbent_cumulative": 0.004865369749028514,
-    "challenger_minus_matched_cumulative": -0.03919839096435229,
+    "challenger_minus_incumbent_cumulative": 0.021747130580654694,
+    "challenger_minus_matched_cumulative": -0.03462252394547172,
     "challenger_observations": [
       {
         "alt_return": -0.003214412713204884,
@@ -821,6 +821,18 @@
         "net_return": 0.0021594903574785754,
         "post_close_alt_weight": 0.4990050139708735,
         "post_close_core_weight": 0.5009949860291263
+      },
+      {
+        "alt_return": 0.008990326009541194,
+        "core_return": -0.028301441290075845,
+        "date": "2026-12-10",
+        "entry_endpoint_cost": 0.0,
+        "gross_return": -0.009692662427731875,
+        "monthly_rebalance_cost": 0.0,
+        "monthly_rebalance_traded_notional": 0.0,
+        "net_return": -0.009692662427731875,
+        "post_close_alt_weight": 0.5084191670852128,
+        "post_close_core_weight": 0.4915808329147869
       }
     ],
     "comparison_cost_basis": {
@@ -830,188 +842,188 @@
     },
     "first_close": "2026-09-11",
     "incumbent": {
-      "annualized_vol": 0.25311245955543255,
-      "cumulative_return": -0.08881331970503115,
-      "days": 63,
+      "annualized_vol": 0.2567279962875926,
+      "cumulative_return": -0.11460121604169826,
+      "days": 64,
       "max_drawdown": -0.18671538963890089,
-      "sharpe_rf0": -1.3433900439145634
+      "sharpe_rf0": -1.7378421533394741
     },
-    "latest_close": "2026-12-09",
+    "latest_close": "2026-12-10",
     "matched_control_if_flattened_now": {
-      "annualized_vol": 0.12345182594075875,
-      "cumulative_return": -0.04474955899165034,
-      "days": 63,
-      "max_drawdown": -0.09368037915008764,
-      "sharpe_rf0": -1.4219102921169138
+      "annualized_vol": 0.12676529418746607,
+      "cumulative_return": -0.05823156151557185,
+      "days": 64,
+      "max_drawdown": -0.09368037915008731,
+      "sharpe_rf0": -1.8000711454152616
     },
     "matched_control_observations": [
       {
-        "alt_return": 0.00032797254697158884,
+        "alt_return": 0.00032797257458816453,
         "core_return": 0.008344686409473038,
         "date": "2026-09-11",
         "entry_endpoint_cost": 0.0025,
-        "gross_return": 0.004336329478222313,
+        "gross_return": 0.004336329492030601,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 0.0018363294782223131,
-        "post_close_alt_weight": 0.49800447478917087,
-        "post_close_core_weight": 0.501995525210829
+        "net_return": 0.001836329492030601,
+        "post_close_alt_weight": 0.4980044747960726,
+        "post_close_core_weight": 0.5019955252039272
       },
       {
         "alt_return": 0.0,
         "core_return": -0.019992031734665947,
         "date": "2026-09-14",
         "entry_endpoint_cost": 0.0,
-        "gross_return": -0.010035910470675194,
+        "gross_return": -0.010035910470537212,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": -0.010035910470675194,
-        "post_close_alt_weight": 0.5030530703653558,
-        "post_close_core_weight": 0.4969469296346441
+        "net_return": -0.010035910470537212,
+        "post_close_alt_weight": 0.5030530703722574,
+        "post_close_core_weight": 0.4969469296277424
       },
       {
-        "alt_return": 0.0001092602801255893,
+        "alt_return": 0.00010926028932267684,
         "core_return": -0.002193685343588714,
         "date": "2026-09-15",
         "entry_endpoint_cost": 0.0,
-        "gross_return": -0.001035181476694774,
+        "gross_return": -0.0010351814720522567,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": -0.001035181476694774,
-        "post_close_alt_weight": 0.5036293818919959,
-        "post_close_core_weight": 0.49637061810800415
+        "net_return": -0.0010351814720522567,
+        "post_close_alt_weight": 0.5036293819011962,
+        "post_close_core_weight": 0.4963706180988037
       },
       {
         "alt_return": 0.0,
         "core_return": -0.000513505257978904,
         "date": "2026-09-16",
         "entry_endpoint_cost": 0.0,
-        "gross_return": -0.0002548889223046987,
+        "gross_return": -0.00025488892229997423,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": -0.0002548889223046987,
-        "post_close_alt_weight": 0.5037577841707058,
-        "post_close_core_weight": 0.4962422158292943
+        "net_return": -0.00025488892229997423,
+        "post_close_alt_weight": 0.503757784179906,
+        "post_close_core_weight": 0.4962422158200938
       },
       {
-        "alt_return": 0.0002184125205670906,
+        "alt_return": 0.000218580872313634,
         "core_return": 0.02007076103583572,
         "date": "2026-09-17",
         "entry_endpoint_cost": 0.0,
-        "gross_return": 0.010069985937199396,
+        "gross_return": 0.010070070745519546,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 0.010069985937199396,
-        "post_close_alt_weight": 0.49884445453607373,
-        "post_close_core_weight": 0.5011555454639265
+        "net_return": 0.010070070745519546,
+        "post_close_alt_weight": 0.4988444966237922,
+        "post_close_core_weight": 0.5011555033762077
       },
       {
-        "alt_return": 0.00021870142013713512,
+        "alt_return": 0.0002185331051567374,
         "core_return": 0.005401091552546297,
         "date": "2026-09-18",
         "entry_endpoint_cost": 0.0,
-        "gross_return": 0.002815884973751519,
+        "gross_return": 0.00281580079263487,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 0.002815884973751519,
-        "post_close_alt_weight": 0.4975525019129192,
-        "post_close_core_weight": 0.5024474980870809
+        "net_return": 0.00281580079263487,
+        "post_close_alt_weight": 0.4975525019313141,
+        "post_close_core_weight": 0.5024474980686858
       },
       {
-        "alt_return": 0.000218317080699304,
+        "alt_return": 0.00021848535887292186,
         "core_return": 0.021568891838126998,
         "date": "2026-09-21",
         "entry_endpoint_cost": 0.0,
-        "gross_return": 0.010945859950290033,
+        "gross_return": 0.010945943677123593,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 0.010945859950290033,
-        "post_close_alt_weight": 0.49227277724556123,
-        "post_close_core_weight": 0.5077272227544388
+        "net_return": 0.010945943677123593,
+        "post_close_alt_weight": 0.4922728193142639,
+        "post_close_core_weight": 0.5077271806857361
       },
       {
         "alt_return": 0.0,
         "core_return": 0.014272431381362288,
         "date": "2026-09-22",
         "entry_endpoint_cost": 0.0,
-        "gross_return": 0.0072465019472123735,
+        "gross_return": 0.0072465013467897,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 0.0072465019472123735,
-        "post_close_alt_weight": 0.4887311857563147,
-        "post_close_core_weight": 0.5112688142436853
+        "net_return": 0.0072465013467897,
+        "post_close_alt_weight": 0.48873122781369377,
+        "post_close_core_weight": 0.5112687721863062
       },
       {
-        "alt_return": 0.0002184376518212794,
+        "alt_return": 0.00021835352192201007,
         "core_return": -0.015625509987011687,
         "date": "2026-09-23",
         "entry_endpoint_cost": 0.0,
-        "gross_return": -0.007882078670423889,
+        "gross_return": -0.007882119120977943,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": -0.007882078670423889,
-        "post_close_alt_weight": 0.4927216135696776,
-        "post_close_core_weight": 0.5072783864303224
+        "net_return": -0.007882119120977943,
+        "post_close_alt_weight": 0.49272163461608715,
+        "post_close_core_weight": 0.5072783653839128
       },
       {
-        "alt_return": -0.0001090688338708512,
+        "alt_return": -0.00010915292703495005,
         "core_return": 0.0007380097062479609,
         "date": "2026-09-24",
         "entry_endpoint_cost": 0.0,
-        "gross_return": 0.00032063580114037295,
+        "gross_return": 0.00032059434879113616,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 0.00032063580114037295,
-        "post_close_alt_weight": 0.4925099566733351,
-        "post_close_core_weight": 0.507490043326665
+        "net_return": 0.00032059434879113616,
+        "post_close_alt_weight": 0.4925099566986144,
+        "post_close_core_weight": 0.5074900433013855
       },
       {
-        "alt_return": 0.00043674343640121016,
+        "alt_return": 0.0004368275754766948,
         "core_return": 0.004426937400264923,
         "date": "2026-09-25",
         "entry_endpoint_cost": 0.0,
-        "gross_return": 0.0024617271440042035,
+        "gross_return": 0.0024617685832357566,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 0.0024617271440042035,
-        "post_close_alt_weight": 0.4915150811473266,
-        "post_close_core_weight": 0.5084849188526737
+        "net_return": 0.0024617685832357566,
+        "post_close_alt_weight": 0.4915151021921347,
+        "post_close_core_weight": 0.5084848978078653
       },
       {
-        "alt_return": 0.00010911717730510695,
+        "alt_return": 0.00010903311168308782,
         "core_return": -0.009232290848297181,
         "date": "2026-09-28",
         "entry_endpoint_cost": 0.0,
-        "gross_return": -0.004640847924562987,
+        "gross_return": -0.0046408890474976434,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": -0.004640847924562987,
-        "post_close_alt_weight": 0.49386064603978136,
-        "post_close_core_weight": 0.5061393539602189
+        "net_return": -0.0046408890474976434,
+        "post_close_alt_weight": 0.4938606460765326,
+        "post_close_core_weight": 0.5061393539234674
       },
       {
-        "alt_return": 0.00021821054409154605,
+        "alt_return": 0.0002183786753475747,
         "core_return": 0.0007088031022816519,
         "date": "2026-09-29",
         "entry_endpoint_cost": 0.0,
-        "gross_return": 0.00046651874455157737,
+        "gross_return": 0.0004666017779442753,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 0.00046651874455157737,
-        "post_close_alt_weight": 0.4937380735738381,
-        "post_close_core_weight": 0.5062619264261622
+        "net_return": 0.0004666017779442753,
+        "post_close_alt_weight": 0.4937381156276384,
+        "post_close_core_weight": 0.5062618843723617
       },
       {
-        "alt_return": -0.00010908146931898344,
+        "alt_return": -0.00010916549825690236,
         "core_return": 0.00011593657325253992,
         "date": "2026-09-30",
         "entry_endpoint_cost": 0.0,
-        "gross_return": 4.836598393920121e-06,
+        "gross_return": 4.795100641589989e-06,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 4.836598393920121e-06,
-        "post_close_alt_weight": 0.4936818281585767,
-        "post_close_core_weight": 0.5063181718414236
+        "net_return": 4.795100641589989e-06,
+        "post_close_alt_weight": 0.4936818492060856,
+        "post_close_core_weight": 0.5063181507939145
       },
       {
         "alt_return": 0.0003611511619745489,
@@ -1019,9 +1031,9 @@
         "date": "2026-10-01",
         "entry_endpoint_cost": 0.0,
         "gross_return": 0.0031490346014078703,
-        "monthly_rebalance_cost": 1.2636343682846885e-05,
-        "monthly_rebalance_traded_notional": 0.012636343682846884,
-        "net_return": 0.0031363982577250235,
+        "monthly_rebalance_cost": 1.2636301587828913e-05,
+        "monthly_rebalance_traded_notional": 0.012636301587828913,
+        "net_return": 0.0031363982998200415,
         "post_close_alt_weight": 0.49861043407147326,
         "post_close_core_weight": 0.5013895659285269
       },
@@ -1050,195 +1062,195 @@
         "post_close_core_weight": 0.5052816709449727
       },
       {
-        "alt_return": 0.00010927017601147782,
+        "alt_return": 0.0001093541653858221,
         "core_return": -0.0016361731232610545,
         "date": "2026-10-06",
         "entry_endpoint_cost": 0.0,
-        "gross_return": -0.0007726703307846532,
+        "gross_return": -0.0007726287797017192,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": -0.0007726703307846532,
-        "post_close_alt_weight": 0.49515497857500484,
-        "post_close_core_weight": 0.5048450214249955
+        "net_return": -0.0007726287797017192,
+        "post_close_alt_weight": 0.495154999568082,
+        "post_close_core_weight": 0.5048450004319184
       },
       {
-        "alt_return": 0.00010942619774034767,
+        "alt_return": 0.00010925822816920672,
         "core_return": -0.009124215431629038,
         "date": "2026-10-07",
         "entry_endpoint_cost": 0.0,
-        "gross_return": -0.0045521318084693705,
+        "gross_return": -0.004552214785599745,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": -0.0045521318084693705,
-        "post_close_alt_weight": 0.4974737274803436,
-        "post_close_core_weight": 0.5025262725196568
+        "net_return": -0.004552214785599745,
+        "post_close_alt_weight": 0.4974737064881263,
+        "post_close_core_weight": 0.5025262935118741
       },
       {
-        "alt_return": 0.00010941422495758246,
+        "alt_return": 0.00010941423414534412,
         "core_return": -0.010813295710526184,
         "date": "2026-10-08",
         "entry_endpoint_cost": 0.0,
-        "gross_return": -0.005379534484734495,
+        "gross_return": -0.005379534709455725,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": -0.005379534484734495,
-        "post_close_alt_weight": 0.5002191041031183,
-        "post_close_core_weight": 0.499780895896882
+        "net_return": -0.005379534709455725,
+        "post_close_alt_weight": 0.5002190831126658,
+        "post_close_core_weight": 0.49978091688733456
       },
       {
-        "alt_return": 0.00043727317188868575,
+        "alt_return": 0.00043727320860309504,
         "core_return": 0.002847082344789073,
         "date": "2026-10-09",
         "entry_endpoint_cost": 0.0,
-        "gross_return": 0.0016416497592613658,
+        "gross_return": 0.001641649828209599,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 0.0016416497592613658,
-        "post_close_alt_weight": 0.4996176393200963,
-        "post_close_core_weight": 0.5003823606799042
+        "net_return": 0.001641649828209599,
+        "post_close_alt_weight": 0.4996176183388265,
+        "post_close_core_weight": 0.5003823816611738
       },
       {
-        "alt_return": -0.00010935443703319336,
+        "alt_return": -0.00010927052107934099,
         "core_return": -0.011767299502505978,
         "date": "2026-10-12",
         "entry_endpoint_cost": 0.0,
-        "gross_return": -0.005942784509571105,
+        "gross_return": -0.00594274282828059,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": -0.005942784509571105,
-        "post_close_alt_weight": 0.5025495475810734,
-        "post_close_core_weight": 0.4974504524189271
+        "net_return": -0.00594274282828059,
+        "post_close_alt_weight": 0.5025495475810733,
+        "post_close_core_weight": 0.497450452418927
       },
       {
         "alt_return": 0.00021856492486205248,
         "core_return": -0.0005380162332405567,
         "date": "2026-10-13",
         "entry_endpoint_cost": 0.0,
-        "gross_return": -0.00015779671452772616,
+        "gross_return": -0.00015779671452772614,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": -0.00015779671452772616,
-        "post_close_alt_weight": 0.5027387178031151,
-        "post_close_core_weight": 0.49726128219688537
+        "net_return": -0.00015779671452772614,
+        "post_close_alt_weight": 0.502738717803115,
+        "post_close_core_weight": 0.49726128219688526
       },
       {
         "alt_return": 0.0,
         "core_return": -0.024170178544950092,
         "date": "2026-10-14",
         "entry_endpoint_cost": 0.0,
-        "gross_return": -0.012018893974189532,
+        "gross_return": -0.012018893974189529,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": -0.012018893974189532,
-        "post_close_alt_weight": 0.5088545871341605,
-        "post_close_core_weight": 0.4911454128658399
+        "net_return": -0.012018893974189529,
+        "post_close_alt_weight": 0.5088545871341604,
+        "post_close_core_weight": 0.4911454128658398
       },
       {
         "alt_return": 0.00021860108063620487,
         "core_return": 0.000636896661278326,
         "date": "2026-10-15",
         "entry_endpoint_cost": 0.0,
-        "gross_return": 0.00042404503629063576,
+        "gross_return": 0.0004240450362906357,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 0.00042404503629063576,
-        "post_close_alt_weight": 0.508750090346271,
-        "post_close_core_weight": 0.4912499096537295
+        "net_return": 0.0004240450362906357,
+        "post_close_alt_weight": 0.5087500903462708,
+        "post_close_core_weight": 0.4912499096537294
       },
       {
         "alt_return": 0.00032770411053872905,
         "core_return": -0.020360104338824746,
         "date": "2026-10-16",
         "entry_endpoint_cost": 0.0,
-        "gross_return": -0.00983517992114474,
+        "gross_return": -0.009835179921144738,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": -0.00983517992114474,
-        "post_close_alt_weight": 0.5139718151181992,
-        "post_close_core_weight": 0.4860281848818012
+        "net_return": -0.009835179921144738,
+        "post_close_alt_weight": 0.5139718151181991,
+        "post_close_core_weight": 0.4860281848818011
       },
       {
         "alt_return": 0.0,
         "core_return": 0.009558746677991854,
         "date": "2026-10-19",
         "entry_endpoint_cost": 0.0,
-        "gross_return": 0.004645820297649328,
+        "gross_return": 0.004645820297649326,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 0.004645820297649328,
-        "post_close_alt_weight": 0.5115950365133887,
-        "post_close_core_weight": 0.4884049634866117
+        "net_return": 0.004645820297649326,
+        "post_close_alt_weight": 0.5115950365133886,
+        "post_close_core_weight": 0.4884049634866116
       },
       {
-        "alt_return": 0.00010919891857841257,
+        "alt_return": 0.00010928278871569219,
         "core_return": 0.0056712995125419155,
         "date": "2026-10-20",
         "entry_endpoint_cost": 0.0,
-        "gross_return": 0.0028257564560820185,
+        "gross_return": 0.002825799363627962,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 0.0028257564560820185,
-        "post_close_alt_weight": 0.5102091752671626,
-        "post_close_core_weight": 0.4897908247328378
+        "net_return": 0.002825799363627962,
+        "post_close_alt_weight": 0.5102091962236659,
+        "post_close_core_weight": 0.4897908037763342
       },
       {
-        "alt_return": 0.00021829012997365282,
+        "alt_return": 0.00021829011166762946,
         "core_return": 0.008452645433613354,
         "date": "2026-10-21",
         "entry_endpoint_cost": 0.0,
-        "gross_return": 0.004251401805286559,
+        "gross_return": 0.004251401623383361,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 0.004251401805286559,
-        "post_close_alt_weight": 0.508160155890219,
-        "post_close_core_weight": 0.4918398441097813
+        "net_return": 0.004251401623383361,
+        "post_close_alt_weight": 0.5081601768453045,
+        "post_close_core_weight": 0.4918398231546956
       },
       {
         "alt_return": 0.0,
         "core_return": -0.029630158137116978,
         "date": "2026-10-22",
         "entry_endpoint_cost": 0.0,
-        "gross_return": -0.014573292359107783,
+        "gross_return": -0.014573291738205279,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": -0.014573292359107783,
-        "post_close_alt_weight": 0.5156752419535618,
-        "post_close_core_weight": 0.4843247580464384
+        "net_return": -0.014573291738205279,
+        "post_close_alt_weight": 0.5156752628936291,
+        "post_close_core_weight": 0.48432473710637103
       },
       {
-        "alt_return": 0.00032757334138233674,
+        "alt_return": 0.0003274894712470555,
         "core_return": 0.0028899305794526558,
         "date": "2026-10-23",
         "entry_endpoint_cost": 0.0,
-        "gross_return": 0.001568586390739284,
+        "gross_return": 0.0015685430873292909,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 0.001568586390739284,
-        "post_close_alt_weight": 0.515036284509019,
-        "post_close_core_weight": 0.4849637154909813
+        "net_return": 0.0015685430873292909,
+        "post_close_alt_weight": 0.5150362845090188,
+        "post_close_core_weight": 0.4849637154909812
       },
       {
-        "alt_return": 0.00010921123422358292,
+        "alt_return": 0.00010912741900170886,
         "core_return": 0.014131465084074703,
         "date": "2026-10-26",
         "entry_endpoint_cost": 0.0,
-        "gross_return": 0.006909495560805098,
+        "gross_return": 0.006909452392924638,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 0.006909495560805098,
-        "post_close_alt_weight": 0.5115579250451261,
-        "post_close_core_weight": 0.4884420749548741
+        "net_return": 0.006909452392924638,
+        "post_close_alt_weight": 0.511557904104803,
+        "post_close_core_weight": 0.48844209589519694
       },
       {
-        "alt_return": 0.000218231004725844,
+        "alt_return": 0.00021831482909129285,
         "core_return": 0.01923611995798805,
         "date": "2026-10-27",
         "entry_endpoint_cost": 0.0,
-        "gross_return": 0.009507368146318614,
+        "gross_return": 0.00950741142557605,
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
-        "net_return": 0.009507368146318614,
-        "post_close_alt_weight": 0.5068507462056705,
+        "net_return": 0.00950741142557605,
+        "post_close_alt_weight": 0.5068507462056704,
         "post_close_core_weight": 0.49314925379432956
       },
       {
@@ -1250,7 +1262,7 @@
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
         "net_return": 0.0047101992020951045,
-        "post_close_alt_weight": 0.5044745704862887,
+        "post_close_alt_weight": 0.5044745704862886,
         "post_close_core_weight": 0.49552542951371137
       },
       {
@@ -1262,7 +1274,7 @@
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
         "net_return": -0.0031970618022156964,
-        "post_close_alt_weight": 0.506147790238803,
+        "post_close_alt_weight": 0.5061477902388029,
         "post_close_core_weight": 0.49385220976119715
       },
       {
@@ -1274,7 +1286,7 @@
         "monthly_rebalance_cost": 0.0,
         "monthly_rebalance_traded_notional": 0.0,
         "net_return": -0.01741170540483736,
-        "post_close_alt_weight": 0.515285419657604,
+        "post_close_alt_weight": 0.5152854196576039,
         "post_close_core_weight": 0.4847145803423961
       },
       {
@@ -1283,8 +1295,8 @@
         "date": "2026-11-02",
         "entry_endpoint_cost": 0.0,
         "gross_return": -0.009619311668452542,
-        "monthly_rebalance_cost": 3.057083931520788e-05,
-        "monthly_rebalance_traded_notional": 0.030570839315207876,
+        "monthly_rebalance_cost": 3.057083931520777e-05,
+        "monthly_rebalance_traded_notional": 0.030570839315207765,
         "net_return": -0.00964988250776775,
         "post_close_alt_weight": 0.5049558188563277,
         "post_close_core_weight": 0.4950441811436723
@@ -1600,10 +1612,22 @@
         "net_return": 0.004281680661228875,
         "post_close_alt_weight": 0.5009932296521056,
         "post_close_core_weight": 0.49900677034789426
+      },
+      {
+        "alt_return": 0.00010934881487911774,
+        "core_return": -0.028301441290075845,
+        "date": "2026-12-10",
+        "entry_endpoint_cost": 0.0,
+        "gross_return": -0.014067827798426372,
+        "monthly_rebalance_cost": 0.0,
+        "monthly_rebalance_traded_notional": 0.0,
+        "net_return": -0.014067827798426372,
+        "post_close_alt_weight": 0.5081972439840328,
+        "post_close_core_weight": 0.4918027560159671
       }
     ]
   },
-  "observed_at": "2026-12-10T15:27:49.279085+00:00",
+  "observed_at": "2026-12-11T16:33:28.506180+00:00",
   "operator_note": "Research shadow only. Always display diversification deltas together with capital opportunity cost versus the unchanged incumbent. No allocation, runtime, broker, or live-trading authority.",
   "parent": "P558 / P249+P266",
   "schema": "research.forward_p558_current_core_shadow_r1",
