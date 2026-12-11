@@ -8,7 +8,7 @@ const known=new Set(["PI_OWNER_APPROVER","PI_OWNER_ACCESS_AUD","PI_OWNER_SIGNER_
   "PI_OWNER_QUEUE_GITHUB_TOKEN","PI_OWNER_ENROLLED_PUB_SHA256","PI_OWNER_INIT_CODE_SHA256",
   "PI_OWNER_SIGNER_ENABLED","PI_OWNER_FIRST_ISSUE_ENABLED","PI_OWNER_FIRST_ENROLL_ENABLED",
   "PI_OWNER_NORMAL_RELEASE_ENABLED","PI_OWNER_BOT_REJOIN_ENABLED","PI_OWNER_SCHEDULED_ROOT_ENABLED",
-  "PI_OWNER_SCHEDULED_ROOT_PERMIT","PI_OWNER_HISTORY_STORAGE_ENABLED",
+  "PI_OWNER_SCHEDULED_ROOT_PERMIT","PI_OWNER_HISTORY_STORAGE_ENABLED","PI_OWNER_HISTORY_STANDING_ENABLED",
   "PI_OWNER_ISSUER_OWNER_ENROLL_ENABLED","PI_OWNER_RELEASE_ISSUER_SPKI_B64",
   "PI_OWNER_RELEASE_ISSUER_SHA256"]);
 function need(ok,code){if(!ok)throw Error(code);}
@@ -56,6 +56,9 @@ function bindingMetadata(resources){
     need(Object.hasOwn(map,name),"pi_signer_required_binding_missing");
   for(const name of ["PI_OWNER_FIRST_ISSUE_ENABLED","PI_OWNER_FIRST_ENROLL_ENABLED"])
     need(!map[name]||map[name].type==="plain_text"&&map[name].text==="0","pi_signer_first_issue_or_enroll_active");
+  const standing=map.PI_OWNER_HISTORY_STANDING_ENABLED;
+  need(!standing||(standing.type==="plain_text"&&["0","1"].includes(standing.text)),
+    "pi_signer_history_standing_flag_unreviewed");
   need(!map.PI_OWNER_SCHEDULED_ROOT_PERMIT,"pi_signer_bootstrap_permit_present");
   return map;
 }
