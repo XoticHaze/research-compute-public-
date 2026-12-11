@@ -8,7 +8,7 @@ const known=new Set(["PI_OWNER_APPROVER","PI_OWNER_ACCESS_AUD","PI_OWNER_SIGNER_
   "PI_OWNER_QUEUE_GITHUB_TOKEN","PI_OWNER_ENROLLED_PUB_SHA256","PI_OWNER_INIT_CODE_SHA256",
   "PI_OWNER_SIGNER_ENABLED","PI_OWNER_FIRST_ISSUE_ENABLED","PI_OWNER_FIRST_ENROLL_ENABLED",
   "PI_OWNER_NORMAL_RELEASE_ENABLED","PI_OWNER_BOT_REJOIN_ENABLED","PI_OWNER_SCHEDULED_ROOT_ENABLED",
-  "PI_OWNER_SCHEDULED_ROOT_PERMIT","PI_OWNER_HISTORY_STORAGE_ENABLED",
+  "PI_OWNER_SCHEDULED_ROOT_PERMIT","PI_OWNER_HISTORY_STORAGE_ENABLED","PI_OWNER_HISTORY_STANDING_ENABLED",
   "PI_OWNER_ISSUER_OWNER_ENROLL_ENABLED","PI_OWNER_RELEASE_ISSUER_SPKI_B64",
   "PI_OWNER_RELEASE_ISSUER_SHA256"]);
 function need(ok,code){if(!ok)throw Error(code);}
@@ -56,6 +56,9 @@ function bindingMetadata(resources){
     need(Object.hasOwn(map,name),"pi_signer_required_binding_missing");
   for(const name of ["PI_OWNER_FIRST_ISSUE_ENABLED","PI_OWNER_FIRST_ENROLL_ENABLED"])
     need(!map[name]||map[name].type==="plain_text"&&map[name].text==="0","pi_signer_first_issue_or_enroll_active");
+  const standing=map.PI_OWNER_HISTORY_STANDING_ENABLED;
+  need(!standing||(standing.type==="plain_text"&&["0","1"].includes(standing.text)),
+    "pi_signer_history_standing_flag_unreviewed");
   need(!map.PI_OWNER_SCHEDULED_ROOT_PERMIT,"pi_signer_bootstrap_permit_present");
   return map;
 }
@@ -63,9 +66,18 @@ async function versionResources(token,version){
   const j=await api(token,PREFIX+"/versions/"+version);
   need(j.id===version&&j.resources?.script_runtime&&j.resources?.script,"pi_signer_version_metadata");
   const res=j.resources, runtime=res.script_runtime;
-  const ex=runtime.exports;
-  need(ex&&Object.keys(ex).length===1&&ex.PiOwnerApprovalState?.type==="durable-object"
-    &&ex.PiOwnerApprovalState.storage==="sqlite"&&(ex.PiOwnerApprovalState.state??"created")==="created","pi_signer_exports_unreviewed");
+  const ex=runtime.exports, readback=ex?.PiSignerMaintenanceReadback;
+  // Separate bootstrap installs this fixed private readback before the recurring
+  // bridge is admitted. The provider describes named entrypoints as Workers.
+  need(ex&&Object.keys(ex).length===2
+    &&Object.hasOwn(ex,"PiOwnerApprovalState")&&Object.hasOwn(ex,"PiSignerMaintenanceReadback")
+    &&ex.PiOwnerApprovalState?.type==="durable-object"&&ex.PiOwnerApprovalState.storage==="sqlite"
+    &&(ex.PiOwnerApprovalState.state??"created")==="created"
+    &&readback?.type==="worker"&&(readback.state===undefined||readback.state==="created")
+    &&Object.keys(readback).every(key=>["type","state","cache"].includes(key))
+    &&(!Object.hasOwn(readback,"cache")||(readback.cache!==null&&typeof readback.cache==="object"
+      &&Object.keys(readback.cache).length===1&&typeof readback.cache.enabled==="boolean")),
+    "pi_signer_exports_unreviewed");
   need(typeof runtime.compatibility_date==="string"&&Array.isArray(runtime.compatibility_flags??[]),"pi_signer_runtime_metadata");
   need(/^[a-f0-9]{64}$/.test(res.script.etag||""),"pi_signer_script_etag_unknown");
   return {bindings:bindingMetadata(res),runtime:Object.fromEntries(["compatibility_date","compatibility_flags","exports","usage_model","limits"].filter(k=>runtime[k]!==undefined&&runtime[k]!==null).map(k=>[k,runtime[k]])),etag:res.script.etag,handlers:res.script.handlers||[]};

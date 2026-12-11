@@ -611,3 +611,71 @@ console.log('REFERENCE_MAINTAINER_PUBLIC_CI_SYNTHETIC_ONLY=1');
   console.log('PVE7_AUTHORITY_PUBLIC_IDENTITY_READBACK_PASS=1');
   console.log('PVE7_AUTHORITY_PUBLIC_IDENTITY_NO_EDITOR_NO_SIGNING_PASS=1');
 }
+
+// The recurring signer bridge runs only after separate bootstrap has installed
+// the private readback. Provider export metadata must name both live exports.
+{
+  const {ACCOUNT,TARGET,FILES}=await import(
+    '../cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review.mjs');
+  const inputs=Object.fromEntries(FILES.map(name=>[name,'fixture module '+name]));
+  const files=Object.fromEntries(FILES.map(name=>[name,sha(inputs[name])]));
+  const release={source_sha:'a'.repeat(40),files,package_sha256:sha(canonical(files))};
+  const maintainer=new module.default();
+  maintainer.env={
+    CLOUDFLARE_ACCOUNT_ID:ACCOUNT, PI_SIGNER_DEPLOY_BRIDGE_ENABLED:'1',
+    PI_SIGNER_EDITOR_TOKEN:{get:async()=>'local-fixture-not-a-real-credential'},
+  };
+  const durable={type:'durable-object',storage:'sqlite',state:'created'};
+  const worker={type:'worker'};
+  let exports={PiOwnerApprovalState:durable,PiSignerMaintenanceReadback:worker};
+  const provider='https://api.cloudflare.com/client/v4/accounts/'+ACCOUNT+'/workers/scripts/'+TARGET;
+  const raw='https://raw.githubusercontent.com/XoticHaze/research-compute-public-/'
+    +release.source_sha+'/cloudflare/pi-owner-authority/src/';
+  const responses={
+    '/deployments':()=>({deployments:[{id:other,created_on:'2026-11-21T00:00:00Z',
+      versions:[{version_id:old,percentage:100}]}]}),
+    '/versions':()=>({items:[{id:old}]}),
+    ['/versions/'+old]:()=>({id:old,resources:{
+      script_runtime:{compatibility_date:'2026-11-21',exports},
+      script:{etag:'f'.repeat(64),handlers:['fetch','scheduled']},
+      bindings:[
+        {name:'PI_OWNER_APPROVER',type:'durable_object_namespace',
+          class_name:'PiOwnerApprovalState',namespace_id:'fixture-existing-namespace'},
+        {name:'PI_OWNER_QUEUE_GITHUB_TOKEN',type:'secret_text'},
+        ...['PI_OWNER_ACCESS_AUD','PI_OWNER_SIGNER_ALLOWED_EMAILS','PI_OWNER_ENROLLED_PUB_SHA256']
+          .map(name=>({name,type:'plain_text',text:'fixture'}))
+      ],
+    }}),
+    '/subdomain':()=>({enabled:true,previews_enabled:false}),
+    '/schedules':()=>({schedules:[]}),
+  };
+  const savedFetch=globalThis.fetch;
+  globalThis.fetch=async (url,{method='GET'}={})=>{
+    assert.equal(method,'GET');
+    if(url.startsWith(raw)&&Object.hasOwn(inputs,url.slice(raw.length)))
+      return new Response(inputs[url.slice(raw.length)]);
+    assert.ok(url.startsWith(provider)&&Object.hasOwn(responses,url.slice(provider.length)),
+      'every provider request must be a fixed, mocked read');
+    return Response.json({success:true,result:responses[url.slice(provider.length)]()});
+  };
+  try {
+    const before=await maintainer.preparePiSignerDeployment(release);
+    assert.equal(before.expected_active_version,old);
+    assert.equal(before.mutation_attempted,false);
+    exports={...exports,PiSignerMaintenanceReadback:{type:'worker',state:'created',cache:{enabled:false}}};
+    const withMetadata=await maintainer.preparePiSignerDeployment(release);
+    assert.notEqual(withMetadata.expected_snapshot_sha256,before.expected_snapshot_sha256);
+    for(const unexpected of [
+      {PiOwnerApprovalState:durable},
+      {PiOwnerApprovalState:durable,PiSignerMaintenanceReadback:{...worker,storage:'sqlite'}},
+      {PiOwnerApprovalState:durable,PiSignerMaintenanceReadback:{...worker,state:'expecting-transfer'}},
+      {PiOwnerApprovalState:durable,PiSignerMaintenanceReadback:worker,UnexpectedEntrypoint:worker},
+    ]){
+      exports=unexpected;
+      await assert.rejects(()=>maintainer.preparePiSignerDeployment(release),/pi_signer_exports_unreviewed/);
+    }
+  } finally {
+    globalThis.fetch=savedFetch;
+  }
+  console.log('PI_SIGNER_REQUIRED_RUNTIME_EXPORT_PAIR_PASS=1');
+}
