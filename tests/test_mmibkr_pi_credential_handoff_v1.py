@@ -1,3 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
+import os
+from unittest.mock import patch
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import importlib.util
@@ -46,4 +49,58 @@ class TestHandoff(unittest.TestCase):
             self.assertEqual(pr.stat().st_mode&0o777,0o600)
             self.assertEqual(len(pi.raw64(pu.read_text().strip(),32,'pub')),32)
             with self.assertRaises(ValueError):pi.init(pr,pu)
+
+
+class CredentialPublication(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.folder = self.root / "credential-dir"
+        self.folder.mkdir(mode=0o700)
+        self.dest = self.folder / "synthetic.env"
+        self.fd = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        self.addCleanup(os.close, self.fd)
+
+    def test_two_concurrent_first_writes_never_replace(self):
+        def publish(content):
+            try:
+                pi._publish_new_credentials(self.fd, self.dest.name, content)
+                return ("installed", content)
+            except ValueError as exc:
+                return (str(exc), None)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(publish, [b"fixture-1\n", b"fixture-2\n"]))
+        winner = [content for status, content in results if status == "installed"]
+        self.assertEqual(len(winner), 1)
+        self.assertIn(("credentials_already_provisioned_refuse_overwrite", None), results)
+        self.assertEqual(self.dest.read_bytes(), winner[0])
+        self.assertEqual(self.dest.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(list(self.folder.iterdir()), [self.dest])
+
+    def test_preexisting_empty_or_symlink_is_never_replaced(self):
+        self.dest.touch()
+        initial_inode = self.dest.stat().st_ino
+        with self.assertRaisesRegex(ValueError, "refuse_overwrite"):
+            pi._publish_new_credentials(self.fd, self.dest.name, b"fixture")
+        self.assertEqual(self.dest.stat().st_ino, initial_inode)
+        self.assertEqual(self.dest.read_bytes(), b"")
+        self.dest.unlink()
+        other = self.root / "retained"
+        other.write_bytes(b"retain")
+        self.dest.symlink_to(other)
+        with self.assertRaisesRegex(ValueError, "refuse_overwrite"):
+            pi._publish_new_credentials(self.fd, self.dest.name, b"fixture")
+        self.assertTrue(self.dest.is_symlink())
+        self.assertEqual(other.read_bytes(), b"retain")
+        self.assertEqual(list(self.folder.iterdir()), [self.dest])
+
+    def test_file_sync_failure_aborts_first_publication_and_cleans_temporary_inode(self):
+        with patch.object(pi.os, "fsync", side_effect=OSError("synthetic disk failure")):
+            with self.assertRaises(OSError):
+                pi._publish_new_credentials(self.fd, self.dest.name, b"fixture")
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+
 if __name__=='__main__':unittest.main()

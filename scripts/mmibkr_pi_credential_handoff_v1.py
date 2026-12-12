@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 import stat
 import sys
-import tempfile
+import secrets
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import x25519
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -170,38 +170,54 @@ def decrypt_envelope(envelope,private):
         raise ValueError('unexpected_environment_fields')
     return plaintext
 
+def _publish_new_credentials(root_fd, filename, plaintext):
+    # The private directory fd is already pinned and checked by install().
+    # Publish the complete mode-0600 inode with a no-replace directory operation.
+    if not filename or filename in ('.', '..') or Path(filename).name != filename:
+        raise ValueError('destination_name_invalid')
+    temporary = '.live-gateway.' + secrets.token_hex(16)
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
+    fd = os.open(temporary, flags, 0o600, dir_fd=root_fd)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(plaintext)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(temporary, filename, src_dir_fd=root_fd, dst_dir_fd=root_fd,
+                    follow_symlinks=False)
+        except FileExistsError as exc:
+            raise ValueError('credentials_already_provisioned_refuse_overwrite') from exc
+    finally:
+        os.unlink(temporary, dir_fd=root_fd)
+    os.fsync(root_fd)
+
+
 def install(private_path,envelope_path,dest):
     if os.geteuid()!=0:
         raise PermissionError('pi_install_requires_root')
-    root=dest.parent
-    st=root.lstat()
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid!=0 or (st.st_mode&0o077):
-        raise ValueError('destination_directory_must_be_root_0700')
-    if dest.is_symlink():
-        raise ValueError('destination_symlink')
-    if dest.exists() and dest.stat().st_size>0:
-        raise ValueError('credentials_already_provisioned_refuse_overwrite')
-    pstat=private_path.lstat()
-    if pstat.st_uid!=0 or (pstat.st_mode&0o077):
-        raise ValueError('recipient_private_key_must_be_root_only')
-    private=x25519.X25519PrivateKey.from_private_bytes(require_file(private_path,private=True))
-    envelope=json.loads(require_file(envelope_path))
-    plaintext=decrypt_envelope(envelope,private)
-    tmp=None
+    root_fd=os.open(dest.parent, os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     try:
-        fd,tmpname=tempfile.mkstemp(prefix='.live-gateway.',dir=root)
-        tmp=Path(tmpname)
-        with os.fdopen(fd,'wb') as f:
-            os.fchmod(f.fileno(),0o600)
-            f.write(plaintext)
-            f.flush();os.fsync(f.fileno())
-        os.replace(tmp,dest)
-        os.chmod(dest,0o600)
-        dr=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
-        try:os.fsync(dr)
-        finally:os.close(dr)
+        st=os.fstat(root_fd)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid!=0 or (st.st_mode&0o077):
+            raise ValueError('destination_directory_must_be_root_0700')
+        try:
+            # Empty files and symlinks are also pre-existing destinations.
+            os.stat(dest.name, dir_fd=root_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError('credentials_already_provisioned_refuse_overwrite')
+        pstat=private_path.lstat()
+        if pstat.st_uid!=0 or (pstat.st_mode&0o077):
+            raise ValueError('recipient_private_key_must_be_root_only')
+        private=x25519.X25519PrivateKey.from_private_bytes(require_file(private_path,private=True))
+        envelope=json.loads(require_file(envelope_path))
+        plaintext=decrypt_envelope(envelope,private)
+        _publish_new_credentials(root_fd,dest.name,plaintext)
     finally:
-        if tmp is not None:tmp.unlink(missing_ok=True)
+        os.close(root_fd)
     print(json.dumps({'result':'PI_CREDENTIALS_INSTALLED','recipient_key_id':fingerprint(get_public(private)),
                       'run_id':envelope['run_id'],'read_only_api':True,'live_order_submit':False},sort_keys=True))
 

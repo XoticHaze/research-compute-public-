@@ -71,8 +71,12 @@ With its exact successful workflow RUN_ID:
       sudo stat -c "%U:%G %a %n" /var/lib/mmibkr-gateway/secrets/live-gateway.env
     '
 
-Installer rejects overwriting nonempty credentials, recipient mismatch,
-altered ciphertext, paper accounts, and writable API environment.
+Installer publishes only to an absent destination; an existing file or symlink,
+even an empty placeholder, is held without replacement. Two simultaneous first
+writes cannot overwrite one another. The v1 envelope is unchanged, and
+recipient mismatch, altered ciphertext, paper accounts, and writable API
+environment remain rejected. Do not use installation as a credential rotation
+or replacement path.
 Do not print, paste or commit secrets.
 
 ## Initial Pi Gateway
