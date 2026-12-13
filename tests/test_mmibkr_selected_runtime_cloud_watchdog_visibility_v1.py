@@ -150,5 +150,52 @@ class SelectedRuntimeCloudWatchdogCheckpointOriginTests(unittest.TestCase):
         )
 
 
+
+
+class ExactPredecessorAvailabilityTest(unittest.TestCase):
+    def test_strict_exact_provider_metadata(self):
+        from scripts.mmibkr_selected_runtime_cloud_watchdog_cooldown_v1 import (
+            exact_checkpoint_cache_catalog_state,
+        )
+
+        key = "checkpoint-v1-exact"
+        exact = {
+            "ref": "refs/heads/main", "key": key, "id": 12,
+            "size_in_bytes": 1024, "version": "a" * 64,
+        }
+        check = exact_checkpoint_cache_catalog_state
+        def strict(items, count=None):
+            return check(
+                {"total_count": len(items) if count is None else count, "actions_caches": items},
+                key,
+            )
+        self.assertEqual(strict([exact]), "checkpoint_exact_catalog_entry_present")
+        self.assertEqual(strict([]), "checkpoint_exact_catalog_entry_absent")
+        self.assertEqual(strict([dict(exact, key=key + "-prefix")]), "checkpoint_exact_catalog_entry_absent")
+        self.assertEqual(strict([dict(exact, ref="refs/heads/other")]), "checkpoint_exact_catalog_entry_absent")
+        self.assertEqual(strict([dict(exact, size_in_bytes=0)]), "checkpoint_catalog_unverified")
+        self.assertEqual(strict([exact], count=2), "checkpoint_catalog_unverified")
+        self.assertEqual(strict([exact, dict(exact, id=99)]), "checkpoint_catalog_unverified")
+        self.assertEqual(strict([None]), "checkpoint_catalog_unverified")
+        self.assertEqual(check(None, key), "checkpoint_catalog_unverified")
+
+    def test_existing_workflow_holds_before_post_and_before_exact_owner_build(self):
+        root = Path(__file__).resolve().parents[1]
+        watch = (root / ".github/workflows/mmibkr-selected-runtime-cloud-watchdog-r1.yml").read_text()
+        run = (root / ".github/workflows/mmibkr-selected-runtime-cloud-r1.yml").read_text()
+
+        self.assertLess(
+            watch.index("if cache_state != 'checkpoint_exact_catalog_entry_present':"),
+            watch.index("method='POST'"),
+        )
+        self.assertIn("'expected_checkpoint_sha256':checkpoint_sha", watch)
+        self.assertIn("'require_terminal_continuity':True", watch)
+        exact = run.index("name: Restore exact expected predecessor checkpoint cache")
+        build = run.index("name: Build exact private MM-IBKR bot image")
+        self.assertLess(exact, build)
+        self.assertIn("fail-on-cache-miss: true", run[exact:build])
+        self.assertNotIn("restore-keys:", run[exact:build])
+
+
 if __name__ == "__main__":
     unittest.main()

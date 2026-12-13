@@ -44,6 +44,38 @@ _PAPER_FALSE_FIELDS = (
 )
 
 
+def exact_checkpoint_cache_catalog_state(
+    payload: Any, key: str, ref: str = "refs/heads/main",
+) -> str:
+    """Check bounded provider catalogue metadata, not checkpoint bytes or authority."""
+    if not isinstance(payload, dict):
+        return "checkpoint_catalog_unverified"
+    items = payload.get("actions_caches")
+    count = payload.get("total_count")
+    if (
+        type(count) is not int or not isinstance(items, list)
+        or count != len(items) or not 0 <= count <= 100
+        or not isinstance(key, str) or not key
+        or any(not isinstance(row, dict) for row in items)
+    ):
+        return "checkpoint_catalog_unverified"
+    exact = [row for row in items if row.get("key") == key and row.get("ref") == ref]
+    if not exact:
+        return "checkpoint_exact_catalog_entry_absent"
+    if len(exact) != 1:
+        return "checkpoint_catalog_unverified"
+    own = exact[0]
+    version = own.get("version")
+    if (
+        type(own.get("id")) is not int or own["id"] <= 0
+        or type(own.get("size_in_bytes")) is not int or own["size_in_bytes"] <= 0
+        or not isinstance(version, str) or len(version) != 64
+        or any(ch not in "0123456789abcdef" for ch in version)
+    ):
+        return "checkpoint_catalog_unverified"
+    return "checkpoint_exact_catalog_entry_present"
+
+
 def checkpoint_receipt_origin_admitted(
     run: Mapping[str, Any], receipt: Mapping[str, Any], expected_source: str
 ) -> bool:
