@@ -50,14 +50,19 @@ jobs:
           assert x['timing']['same_close_execution_prohibited'] is True
           assert x['boundaries']['p47_standalone_reactivated'] is False
           assert x['boundaries']['allocation_authority'] is False
+          from datetime import datetime
+          t=x['timing']
+          assert t['independent_first_seen_required'] is True
+          close, opened, generated = map(datetime.fromisoformat, (t['decision_close_utc'],t['entry_open_utc'],x['generated_at']))
+          assert close < opened and x['scientific_forward_credit'] is False
           if x['signal_month_end'] < '2026-09-30':
-              assert x['state']=='PRESTART_DESCRIPTIVE_SHADOW'
-              assert x['scientific_forward_credit'] is False
-              assert x['paper_action']['status']=='DESCRIPTIVE_SHADOW_ONLY'
+              assert (x['state'], x['paper_action']['status']) == ('PRESTART_DESCRIPTIVE_SHADOW','DESCRIPTIVE_SHADOW_ONLY')
+          elif generated < close:
+              assert (x['state'], x['paper_action']['status']) == ('SIGNAL_CLOSE_NOT_COMPLETE','DIAGNOSTIC_ONLY')
+          elif generated >= opened:
+              assert (x['state'], x['paper_action']['status']) == ('LATE_HISTORICAL_REPLAY_ONLY','DIAGNOSTIC_ONLY')
           else:
-              assert x['state']=='PROSPECTIVE_ELIGIBLE'
-              assert x['scientific_forward_credit'] is True
-              assert x['paper_action']['status']=='PROSPECTIVE_COHORT_READY'
+              assert (x['state'], x['paper_action']['status']) == ('PREOPEN_PUBLICATION_UNVERIFIED','AWAITING_FIRST_SEEN_PROOF')
           assert abs(sum(x['paper_action']['target_weights'].values())-1.0)<1e-9
           print('P160_FORWARD_BOUNDARY_ASSERTIONS=PASS')
           PY
@@ -86,6 +91,35 @@ jobs:
           set -euo pipefail
           git fetch origin main
           git checkout -B p160-forward-publish origin/main
+          # Build-time eligibility is not independent first-seen evidence.
+          # Leave late output in the existing workflow artifact; do not replace a durable cohort.
+          python - <<'PY' > /tmp/p160-forward/publish-decision
+          from datetime import datetime, timezone
+          import json, pathlib, re
+          source = json.load(open('/tmp/p160-forward/p160_forward_observation_r1.json'))
+          held = pathlib.Path('research/current/p160_forward_observation_r1.json')
+          proposed = source['holding_month']
+          if not re.fullmatch(r'\d{4}-\d{2}', proposed):
+              raise ValueError('invalid holding month')
+          prior = json.loads(held.read_text())['holding_month'] if held.is_file() else None
+          if prior and not re.fullmatch(r'\d{4}-\d{2}', prior):
+              raise ValueError('invalid incumbent holding month')
+          born = datetime.fromisoformat(source['generated_at'])
+          close = datetime.fromisoformat(source['timing']['decision_close_utc'])
+          deadline = datetime.fromisoformat(source['timing']['entry_open_utc'])
+          admitted = (
+              source['state'] == 'PREOPEN_PUBLICATION_UNVERIFIED'
+              and source['scientific_forward_credit'] is False
+              and source['timing']['independent_first_seen_required'] is True
+              and close <= born <= datetime.now(timezone.utc) < deadline
+              and (prior is None or prior < proposed)
+          )
+          print('WRITE_CANDIDATE' if admitted else 'KEEP_CURRENT')
+          PY
+          if ! grep -Fxq WRITE_CANDIDATE /tmp/p160-forward/publish-decision; then
+            echo 'P160_CURRENT_PRESERVED_OR_PAST_ENTRY_CUTOFF=true'
+            exit 0
+          fi
           mkdir -p research/current
           cp /tmp/p160-forward/p160_forward_observation_r1.json research/current/p160_forward_observation_r1.json
           git config user.name 'github-actions[bot]'
@@ -96,4 +130,15 @@ jobs:
             exit 0
           fi
           git commit -m 'Forward: publish current P160 observation'
+          # Never grant credit here: downstream must bind the exact first-seen publication.
+          if ! python - <<'PY'
+          from datetime import datetime, timezone
+          import json
+          source = json.load(open('/tmp/p160-forward/p160_forward_observation_r1.json'))
+          raise SystemExit(0 if datetime.now(timezone.utc) < datetime.fromisoformat(source['timing']['entry_open_utc']) else 1)
+          PY
+          then
+            echo 'P160_JUST_MISSED_ENTRY_CUTOFF=true'
+            exit 0
+          fi
           git push origin HEAD:main

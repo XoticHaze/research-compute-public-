@@ -17,6 +17,23 @@ def _guard_boundaries(name: str, x: dict[str, Any]) -> dict[str, Any]:
     return b
 
 
+def _p160_context_authority(x: dict[str, Any]) -> str:
+    """Display only; source timestamps and issuer/NAV admission are independently owned."""
+    state = x.get("state")
+    if state == "PROSPECTIVE_ELIGIBLE" and x.get("scientific_forward_credit") is True:
+        return "prospective_eligibility_not_earned_credit"  # Legacy producer shape.
+    return {
+        "PRESTART_DESCRIPTIVE_SHADOW": "descriptive_prestart",
+        "PREOPEN_PUBLICATION_UNVERIFIED": "awaiting_independent_first_seen",
+        "LATE_HISTORICAL_REPLAY_ONLY": "historical_replay_only",
+        "SIGNAL_CLOSE_NOT_COMPLETE": "incomplete_signal_close_diagnostic",
+    }.get(state, "unverified_observer_state")
+
+
+def _p160_published_eligibility(x: dict[str, Any]) -> bool:
+    return _p160_context_authority(x) == "prospective_eligibility_not_earned_credit"
+
+
 def _lane_p160(x: dict[str, Any]) -> dict[str, Any]:
     if x.get("schema") != P160_SCHEMA:
         raise RuntimeError("unexpected P160 observer schema")
@@ -33,10 +50,12 @@ def _lane_p160(x: dict[str, Any]) -> dict[str, Any]:
         "paper_action": x.get("paper_action", {}),
         "action_text": (
             f"Shadow frozen P160 only: {(x.get('paper_action') or {}).get('target_weights', {})}. "
-            "Observer eligibility is not earned forward credit; original issuer and funded NAV remain unadmitted. No allocator authority."
+            f"Clock status: {_p160_context_authority(x)}. "
+            "Earned forward credit requires independent first-seen, original issuer and funded NAV evidence. No allocator authority."
         ),
         "scientific_forward_credit": False,
-        "observer_declared_prospective_eligibility": bool(x.get("scientific_forward_credit", False)),
+        "observer_declared_prospective_eligibility": _p160_published_eligibility(x),
+        "prospective_clock_status": _p160_context_authority(x),
         "forward_credit_stage": "SOURCE_ONLY_ORIGINAL_ISSUER_UNADMITTED",
         "validation_grade": x.get("state"),
         "scorecard": None,
@@ -165,7 +184,8 @@ def enrich(
             "present": True,
             "state": p160.get("state"),
             "scientific_forward_credit": False,
-            "observer_declared_prospective_eligibility": bool(p160.get("scientific_forward_credit", False)),
+            "observer_declared_prospective_eligibility": _p160_published_eligibility(p160),
+            "prospective_clock_status": _p160_context_authority(p160),
             "forward_credit_stage": "SOURCE_ONLY_ORIGINAL_ISSUER_UNADMITTED",
         },
         "DEVELOPED_EXUS_CURRENCY_HEDGE": {
@@ -187,7 +207,7 @@ def enrich(
             "source": "P160_FIXED_P46_P47_COMBINATION",
             "intel": "Frozen cross-asset + industry combination challenger",
             "state": (p160.get("paper_action") or {}).get("target_weights", {}),
-            "authority": "prospective_eligibility_not_earned_credit" if p160.get("scientific_forward_credit") else "descriptive_prestart",
+            "authority": _p160_context_authority(p160),
         },
         {
             "source": "DEVELOPED_EXUS_CURRENCY_HEDGE",
@@ -218,7 +238,8 @@ def enrich(
             "state": p160.get("state"),
             "target_weights": (p160.get("paper_action") or {}).get("target_weights", {}),
             "scientific_forward_credit": False,
-            "observer_declared_prospective_eligibility": bool(p160.get("scientific_forward_credit", False)),
+            "observer_declared_prospective_eligibility": _p160_published_eligibility(p160),
+            "prospective_clock_status": _p160_context_authority(p160),
             "forward_credit_stage": "SOURCE_ONLY_ORIGINAL_ISSUER_UNADMITTED",
             "role": "independent_validation_not_allocation",
         }
@@ -358,6 +379,24 @@ def self_test() -> None:
     assert eligible_out["coverage"]["challenger_observers"][p160_eligible["program_id"]]["scientific_forward_credit"] is False
     assert eligible_out["decision_chain"]["construction_challengers"]["P160"]["scientific_forward_credit"] is False
     assert eligible_out["interpretation"]["p160_observer_eligibility_is_not_earned_forward_credit"] is True
+    for state, authority in (
+        ("PREOPEN_PUBLICATION_UNVERIFIED", "awaiting_independent_first_seen"),
+        ("LATE_HISTORICAL_REPLAY_ONLY", "historical_replay_only"),
+        ("SIGNAL_CLOSE_NOT_COMPLETE", "incomplete_signal_close_diagnostic"),
+        ("UNKNOWN", "unverified_observer_state"),
+    ):
+        item = dict(p160, state=state, scientific_forward_credit=True)  # Contradictory cannot self-admit.
+        projected = enrich({"lanes": [], "coverage": {}, "actionable_context": [],
+                            "decision_chain": {}, "interpretation": {}}, item, currency, overlay)
+        lane = next(row for row in projected["lanes"] if row["program_id"] == p160["program_id"])
+        evidence = projected["coverage"]["challenger_observers"][p160["program_id"]]
+        chain_p160 = projected["decision_chain"]["construction_challengers"]["P160"]
+        ctx = next(row for row in projected["actionable_context"] if row["source"] == p160["program_id"])
+        assert ctx["authority"] == authority
+        for view in (lane, evidence, chain_p160):
+            assert view["observer_declared_prospective_eligibility"] is False
+            assert view["scientific_forward_credit"] is False
+            assert view["prospective_clock_status"] == authority
     print("FORWARD_CHALLENGER_SCOREBOARD_ENRICHMENT_SELF_TEST=PASS")
 
 
