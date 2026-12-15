@@ -3,9 +3,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import yfinance as yf
@@ -118,25 +119,87 @@ def _matched_weights() -> dict[str, float]:
     return dict(sorted(out.items()))
 
 
+# Scheduled regular exchange calendar, derived from the NYSE market notice.
+# With no coverage or if the exchange announces an exceptional session, do not
+# substitute a weekday heuristic. Downstream still verifies first-seen and session reality.
+CALENDAR_SOURCE = "https://www.nyse.com/trade/hours-calendars"
+NYSE_HOLIDAYS = {
+    2026: {"01-01", "01-19", "02-16", "04-03", "05-25", "06-19", "07-03", "09-07", "11-26", "12-25"},
+    2027: {"01-01", "01-18", "02-15", "03-26", "05-31", "06-18", "07-05", "09-06", "11-25", "12-24"},
+    2028: {"01-17", "02-21", "04-14", "05-29", "06-19", "07-04", "09-04", "11-23", "12-25"},
+}
+NYSE_EARLY_CLOSES = {"2026-11-27", "2026-12-24", "2027-11-26", "2028-07-03", "2028-11-24"}
+
+
+def _regular_session(day: date) -> bool:
+    if day.year not in NYSE_HOLIDAYS:
+        raise ValueError(f"No verified P160 session calendar for {day.year}")
+    return day.weekday() < 5 and day.strftime("%m-%d") not in NYSE_HOLIDAYS[day.year]
+
+
+def _p160_session_bounds(cut: date) -> tuple[date, datetime, date, datetime]:
+    decision = cut
+    while not _regular_session(decision):
+        decision -= timedelta(days=1)
+    entry = decision + timedelta(days=1)
+    while not _regular_session(entry):
+        entry += timedelta(days=1)
+    ny = ZoneInfo("America/New_York")
+    close_hour = 13 if decision.isoformat() in NYSE_EARLY_CLOSES else 16
+    decision_close = datetime.combine(decision, time(close_hour), ny).astimezone(timezone.utc)
+    entry_open = datetime.combine(entry, time(9, 30), ny).astimezone(timezone.utc)
+    return decision, decision_close, entry, entry_open
+
+
+def prospective_chronology(cut: date, generated: datetime) -> dict[str, str]:
+    if generated.tzinfo is None or generated.utcoffset() is None:
+        raise ValueError("P160 observation time must be timezone-aware")
+    decision, decision_close, next_session, entry_open = _p160_session_bounds(cut)
+    if cut < FIRST_ELIGIBLE_BOUNDARY:
+        state = "PRESTART_DESCRIPTIVE_SHADOW"
+        status = "DESCRIPTIVE_SHADOW_ONLY"
+    elif generated < decision_close:
+        state = "SIGNAL_CLOSE_NOT_COMPLETE"
+        status = "DIAGNOSTIC_ONLY"
+    elif generated >= entry_open:
+        state = "LATE_HISTORICAL_REPLAY_ONLY"
+        status = "DIAGNOSTIC_ONLY"
+    else:
+        state = "PREOPEN_PUBLICATION_UNVERIFIED"
+        status = "AWAITING_FIRST_SEEN_PROOF"
+    return {
+        "state": state,
+        "status": status,
+        "decision_session": decision.isoformat(),
+        "decision_close_utc": decision_close.isoformat(),
+        "entry_session": next_session.isoformat(),
+        "entry_open_utc": entry_open.isoformat(),
+    }
+
+
 def build(asof: date) -> dict[str, Any]:
     panel, cut, panel_sha = _download_panel(asof)
+    generated = datetime.now(timezone.utc)
+    chronology = prospective_chronology(cut.date(), generated)
+    session = pd.Timestamp(chronology["decision_session"])
+    if session not in panel.index or panel.loc[session, list(UNIVERSE)].isna().any():
+        raise RuntimeError(f"missing exact P160 decision-session prices for {session.date()}")
     p46 = _rank_snapshot(panel, P46_UNIVERSE, cut)
     p47 = _rank_snapshot(panel, P47_UNIVERSE, cut)
     p46_selected = list(p46["ordered"][:2])
     p47_selected = list(p47["ordered"][:3])
     weights = _target_weights(p46_selected, p47_selected)
-    prospective = cut.date() >= FIRST_ELIGIBLE_BOUNDARY
-    state = "PROSPECTIVE_ELIGIBLE" if prospective else "PRESTART_DESCRIPTIVE_SHADOW"
     holding_month = (cut + pd.offsets.MonthBegin(1)).strftime("%Y-%m")
     return {
         "schema": SCHEMA,
         "program_id": PROGRAM_ID,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": generated.isoformat(),
         "market_data_asof": asof.isoformat(),
         "signal_month_end": cut.date().isoformat(),
         "holding_month": holding_month,
-        "state": state,
-        "scientific_forward_credit": prospective,
+        "state": chronology["state"],
+        # A producer cannot prove its own first observable GitHub publication time.
+        "scientific_forward_credit": False,
         "frozen_identity": {
             "source_ref": FROZEN_SOURCE_REF,
             "source_blob_sha": FROZEN_SOURCE_BLOB_SHA,
@@ -153,7 +216,7 @@ def build(asof: date) -> dict[str, Any]:
             "p47_factor_percentiles": p47["factor_percentiles"],
         },
         "paper_action": {
-            "status": "PROSPECTIVE_COHORT_READY" if prospective else "DESCRIPTIVE_SHADOW_ONLY",
+            "status": chronology["status"],
             "target_weights": weights,
             "matched_control_weights": _matched_weights(),
             "portfolio_authority": False,
@@ -166,6 +229,13 @@ def build(asof: date) -> dict[str, Any]:
             "holding_rule": "hold until the next monthly decision boundary, then execute the next target on the following common session",
             "first_scientific_signal_boundary": FIRST_ELIGIBLE_BOUNDARY.isoformat(),
             "same_close_execution_prohibited": True,
+            "calendar": "NYSE_GROUP_REGULAR_SESSION_SCHEDULED",
+            "calendar_source": CALENDAR_SOURCE,
+            "decision_session": chronology["decision_session"],
+            "decision_close_utc": chronology["decision_close_utc"],
+            "entry_session": chronology["entry_session"],
+            "entry_open_utc": chronology["entry_open_utc"],
+            "independent_first_seen_required": True,
         },
         "benchmarks": {
             "matched": "50/50 same-universe equal-weight controls",
@@ -209,6 +279,29 @@ def self_test() -> None:
     assert _last_complete_month_end(date(2026, 9, 13)).date() == date(2026, 8, 31)
     assert _last_complete_month_end(date(2026, 10, 1)).date() == date(2026, 9, 30)
     assert FIRST_ELIGIBLE_BOUNDARY == date(2026, 9, 30)
+    known = [
+        (date(2026, 8, 31), "2026-09-01T13:29:59+00:00", "PRESTART_DESCRIPTIVE_SHADOW"),
+        (date(2026, 11, 30), "2026-11-30T20:59:59+00:00", "SIGNAL_CLOSE_NOT_COMPLETE"),
+        (date(2026, 11, 30), "2026-12-01T14:29:59+00:00", "PREOPEN_PUBLICATION_UNVERIFIED"),
+        (date(2026, 11, 30), "2026-12-01T14:30:00+00:00", "LATE_HISTORICAL_REPLAY_ONLY"),
+        (date(2026, 11, 30), "2026-12-01T19:39:44+00:00", "LATE_HISTORICAL_REPLAY_ONLY"),
+        (date(2026, 12, 31), "2027-01-01T20:00:00+00:00", "PREOPEN_PUBLICATION_UNVERIFIED"),
+    ]
+    for cut, generated, state in known:
+        assert prospective_chronology(cut, datetime.fromisoformat(generated))["state"] == state
+    january = prospective_chronology(date(2026, 12, 31), datetime(2027, 1, 1, tzinfo=timezone.utc))
+    assert january["entry_open_utc"] == "2027-01-04T14:30:00+00:00"
+    # The Jan 2028 New Year holiday lands on Saturday and is not observed.
+    assert _p160_session_bounds(date(2027, 12, 31))[3].isoformat() == "2028-01-03T14:30:00+00:00"
+    assert _p160_session_bounds(date(2026, 11, 27))[1].isoformat() == "2026-11-27T18:00:00+00:00"
+    assert _p160_session_bounds(date(2026, 9, 5))[3].isoformat() == "2026-09-08T13:30:00+00:00"
+    for unsupported in (date(2025, 12, 31), date(2028, 12, 31)):
+        try:
+            _p160_session_bounds(unsupported)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("An uncovered calendar boundary was accepted")
     print("P160_FORWARD_OBSERVER_SELF_TEST=PASS")
 
 
