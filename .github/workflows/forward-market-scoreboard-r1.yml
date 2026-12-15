@@ -131,6 +131,8 @@ jobs:
           retention-days: 90
 
   p438-semiconductor:
+    outputs:
+      status: ${{ steps.observer.outputs.status }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -138,8 +140,34 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: '3.11'}
       - run: python -m pip install --disable-pip-version-check numpy==1.26.4 pandas==2.2.3
-      - run: python research/p438_semiconductor_forward_mtd_r1.py
+      - name: Run the pinned P438 observer
+        id: observer
+        run: |
+          python - <<'PY'
+          import os, runpy
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.parse import urlsplit
+
+          result = Path("research/artifacts/p438_semiconductor_forward_mtd_r1.json")
+          result.unlink(missing_ok=True)
+          try:
+              runpy.run_path("research/p438_semiconductor_forward_mtd_r1.py", run_name="__main__")
+          except HTTPError as exc:
+              if exc.code != 403 or urlsplit(exc.url).hostname != "api.nasdaq.com":
+                  raise
+              result.unlink(missing_ok=True)
+              print("P438_SOURCE_HTTP_403: no fresh predecessor observation")
+              status = "SOURCE_HTTP_403"
+          else:
+              if not result.is_file() or result.stat().st_size == 0:
+                  raise RuntimeError("P438 did not produce an observation")
+              status = "OBSERVED"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"status={status}\n")
+          PY
       - uses: actions/upload-artifact@v4
+        if: steps.observer.outputs.status == 'OBSERVED'
         with:
           name: forward-score-input-p438-semiconductor
           path: research/artifacts/p438_semiconductor_forward_mtd_r1.json
@@ -261,6 +289,23 @@ jobs:
             --prior score-inputs/prior-current/forward_prospective_cohort_ledger_r1.json \
             --output score-inputs/prospective-current/forward_prospective_cohort_ledger_r1.json
       - run: python research/forward_market_scoreboard_r1.py --input-root score-inputs --output artifacts/forward_market_scoreboard_r1.json
+      - name: Record the P438 source result without substituting stale data
+        env:
+          P438_STATUS: ${{ needs.p438-semiconductor.outputs.status }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          p = Path("artifacts/forward_market_scoreboard_r1.json")
+          score = json.loads(p.read_text())
+          status = os.environ["P438_STATUS"]
+          present = score["coverage"]["predecessor_forward_identities"]["P438_SEMICONDUCTOR_FORWARD_MTD_R1"]
+          if status not in {"OBSERVED", "SOURCE_HTTP_403"} or present is not (status == "OBSERVED"):
+              raise RuntimeError("P438 status and report input disagree")
+          score["freshness"]["p438_predecessor_source_status"] = status
+          p.write_text(json.dumps(score, indent=2, sort_keys=True, allow_nan=False) + "\n")
+          PY
       - name: Freeze same-session allocator baseline before observer-only enrichment
         run: cp artifacts/forward_market_scoreboard_r1.json artifacts/forward_market_scoreboard_allocator_baseline_r1.json
       - name: Add forward challenger observers without allocation authority
