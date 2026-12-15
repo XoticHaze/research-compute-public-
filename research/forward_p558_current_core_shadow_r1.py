@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import runpy
@@ -10,6 +11,11 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 import yfinance as yf
+
+if __package__:
+    from .forward_p249_p266_shadow_r1 import load_admitted_same_run_core
+else:
+    from forward_p249_p266_shadow_r1 import load_admitted_same_run_core
 
 SESSION_SETTLE_ET = dt_time(18, 30)
 
@@ -102,8 +108,21 @@ def _scaled_positions(core: dict[str, float], alt: str) -> dict[str, float]:
 
 
 def main() -> None:
-    runpy.run_path(str(LEGACY_CORE), run_name="__main__")
-    core_payload = json.loads(LEGACY_ARTIFACT.read_text())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--same-run-core", type=Path)
+    parser.add_argument("--expected-core-sha256")
+    args = parser.parse_args()
+    if (args.same_run_core is None) != (args.expected_core_sha256 is None):
+        parser.error("provide the same-run core path and digest together")
+    if args.same_run_core is None:
+        runpy.run_path(str(LEGACY_CORE), run_name="__main__")
+        core_payload = json.loads(LEGACY_ARTIFACT.read_text())
+    else:
+        core_payload = load_admitted_same_run_core(
+            args.same_run_core,
+            args.expected_core_sha256,
+            _completed_market_data_date(datetime.now(timezone.utc)).isoformat(),
+        )
     obs = pd.DataFrame(core_payload.get("forward", {}).get("observations", []))
     if obs.empty:
         core_daily = pd.Series(dtype=float)
@@ -156,6 +175,7 @@ def main() -> None:
             "p558_result_run_id": 34587903433,
             "p558_result_artifact_id": 10194372650,
             "incumbent_observer": "research/p279_p249_p266_forward_shadow_observer_r1.py",
+            **({"same_run_core_sha256": args.expected_core_sha256} if args.same_run_core else {}),
         },
         "current_positions": {
             "incumbent": core_current,
