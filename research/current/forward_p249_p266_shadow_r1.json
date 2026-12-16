@@ -66,30 +66,30 @@
     "implicit_target_reset_turnover_audit": {
       "arms": {
         "p249_core": {
-          "intramonth_one_way_turnover": 0.3024499223640384,
-          "intramonth_reset_count": 62,
+          "intramonth_one_way_turnover": 0.3071268110725915,
+          "intramonth_reset_count": 63,
           "month_boundary_count": 3,
           "month_boundary_one_way_turnover": 0.5051422615974706
         },
         "p249_plus_p266": {
-          "intramonth_one_way_turnover": 0.3619985015563715,
-          "intramonth_reset_count": 62,
+          "intramonth_one_way_turnover": 0.3693155007018645,
+          "intramonth_reset_count": 63,
           "month_boundary_count": 3,
-          "month_boundary_one_way_turnover": 0.46060983053288074
+          "month_boundary_one_way_turnover": 0.46060983053288085
         }
       },
       "not_actual_trades_or_funded_monthly_hold": true,
       "not_fee_adjusted_or_alpha_credit": true,
-      "scored_sessions": 66,
+      "scored_sessions": 67,
       "source": "exact_already_scored_daily_returns_and_frozen_month_targets",
       "status": "DIAGNOSTIC_ONLY_UNCHARGED_IMPLICIT_RESETS",
-      "transitions": 65
+      "transitions": 66
     },
-    "latest_close": "2026-12-11",
+    "latest_close": "2026-12-14",
     "monthly_hold_drift_diagnostic": {
       "arms": {
         "p249_core": {
-          "cumulative_return": -0.1335855612106629,
+          "cumulative_return": -0.14273577600999254,
           "daily_nav": [
             {
               "date": "2026-09-10",
@@ -486,16 +486,22 @@
               "holding_month": "2026-12",
               "monthly_rebalance": false,
               "nav": 0.8664144387893371
+            },
+            {
+              "date": "2026-12-14",
+              "holding_month": "2026-12",
+              "monthly_rebalance": false,
+              "nav": 0.8572642239900075
             }
           ],
           "legacy_monthly_fee_nav_total": 0.006392213559727464,
           "max_drawdown": -0.18799731535629804,
           "monthly_rebalances_including_initial": 4,
-          "realized_month_boundary_one_way_turnover_including_initial": 1.5288009315833955,
-          "terminal_nav": 0.8664144387893371
+          "realized_month_boundary_one_way_turnover_including_initial": 1.5288009315833957,
+          "terminal_nav": 0.8572642239900075
         },
         "p249_plus_p266": {
-          "cumulative_return": -0.13131439247265264,
+          "cumulative_return": -0.14088327536547007,
           "daily_nav": [
             {
               "date": "2026-09-10",
@@ -892,22 +898,28 @@
               "holding_month": "2026-12",
               "monthly_rebalance": false,
               "nav": 0.8686856075273474
+            },
+            {
+              "date": "2026-12-14",
+              "holding_month": "2026-12",
+              "monthly_rebalance": false,
+              "nav": 0.8591167246345299
             }
           ],
           "legacy_monthly_fee_nav_total": 0.006485295385211528,
           "max_drawdown": -0.18592275900459332,
           "monthly_rebalances_including_initial": 4,
           "realized_month_boundary_one_way_turnover_including_initial": 1.4757762248284823,
-          "terminal_nav": 0.8686856075273474
+          "terminal_nav": 0.8591167246345299
         }
       },
       "legacy_month_costs_preserved_not_actual_drift_turnover_pricing": true,
-      "matched_relative_wealth_bp": 26.213422079897075,
-      "monthly_drift_minus_constant_target_relative_bp": -9.625833968944786,
+      "matched_relative_wealth_bp": 21.609447737132026,
+      "monthly_drift_minus_constant_target_relative_bp": -9.880225269038867,
       "no_new_original_issuer_or_execution_provenance": true,
       "not_broker_or_alpha_credit": true,
-      "original_constant_target_relative_wealth_bp": 35.83925604884186,
-      "scored_sessions": 66,
+      "original_constant_target_relative_wealth_bp": 31.489673006170893,
+      "scored_sessions": 67,
       "source": "exact_existing_yfinance_adjusted_close_scored_returns_and_frozen_month_targets",
       "status": "SAME_SOURCE_MONTHLY_HOLD_DRIFT_DIAGNOSTIC"
     },
@@ -1595,67 +1607,77 @@
         "p249_plus_p266_gross": -0.0007125253632789775,
         "p249_plus_p266_net": -0.0007125253632789775,
         "satellite_increment_net": -0.0031046609012178672
+      },
+      {
+        "cost_detail": null,
+        "date": "2026-12-14",
+        "holding_month": "2026-12",
+        "p249_core_gross": -0.010587248441211661,
+        "p249_core_net": -0.010587248441211661,
+        "p249_plus_p266_gross": -0.011016064887607882,
+        "p249_plus_p266_net": -0.011016064887607882,
+        "satellite_increment_net": -0.0004288164463962206
       }
     ],
     "p249_core_net": {
-      "annualized_vol": 0.24350250521816524,
-      "cumulative_return": -0.13394204626316342,
-      "days": 66,
+      "annualized_vol": 0.24221599516580455,
+      "cumulative_return": -0.14311121698386264,
+      "days": 67,
       "max_drawdown": -0.18885027429853152,
-      "sharpe_rf0": -2.1316805358820403
+      "sharpe_rf0": -2.275419256832714
     },
     "p249_plus_p266_net": {
-      "annualized_vol": 0.2546545595505243,
-      "cumulative_return": -0.13083815898745244,
-      "days": 66,
+      "annualized_vol": 0.25332287691087974,
+      "cumulative_return": -0.14041290222587932,
+      "days": 67,
       "max_drawdown": -0.18671538963890133,
-      "sharpe_rf0": -1.9740503224152628
+      "sharpe_rf0": -2.1183695711960713
     },
-    "satellite_increment_cumulative": 0.004089399326893783
+    "satellite_increment_cumulative": 0.0036588292788102272
   },
   "identity_note": "The legacy implementation filename used local alias P279 before a concurrent canonical-parent collision was detected. P279 is not this workload's parent identity.",
   "interpretation": "This observer measures the already-frozen research identities prospectively. It never allocates capital, changes portfolio weights, modifies StrategySpec/runtime, or submits broker orders.",
-  "observed_at": "2026-12-12T15:35:17.310222+00:00",
+  "observed_at": "2026-12-15T20:18:55.862119+00:00",
   "parent": "P249/P266/P278",
   "schema": "research.forward_p249_p266_shadow_r1",
   "source_health": {
     "all_expected_exchange_sessions_present": true,
     "all_symbols_share_latest_date": true,
     "common_session_lags_source_max": false,
-    "completed_session_request_date": "2026-12-11",
+    "completed_session_request_date": "2026-12-14",
     "exchange_calendar": "NYSE:pandas_market_calendars==5.5.0:exchange_calendars==4.13.2",
-    "expected_completed_exchange_sessions": 66,
+    "expected_completed_exchange_sessions": 67,
     "in_progress_session_excluded": true,
     "lagging_symbols_vs_source_max": [],
     "latest_by_symbol": {
-      "AVDV": "2026-12-11",
-      "AVUV": "2026-12-11",
-      "DBC": "2026-12-11",
-      "GLD": "2026-12-11",
-      "IGV": "2026-12-11",
-      "IHI": "2026-12-11",
-      "ITA": "2026-12-11",
-      "IYT": "2026-12-11",
-      "KRE": "2026-12-11",
-      "QQQ": "2026-12-11",
-      "SOXX": "2026-12-11",
-      "SPY": "2026-12-11",
-      "TLT": "2026-12-11",
-      "XAR": "2026-12-11",
-      "XBI": "2026-12-11",
-      "XHB": "2026-12-11",
-      "XME": "2026-12-11",
-      "XOP": "2026-12-11",
-      "XPH": "2026-12-11",
-      "XRT": "2026-12-11",
-      "XSD": "2026-12-11",
-      "XSW": "2026-12-11",
-      "XTN": "2026-12-11"
+      "AVDV": "2026-12-14",
+      "AVUV": "2026-12-14",
+      "DBC": "2026-12-14",
+      "GLD": "2026-12-14",
+      "IGV": "2026-12-14",
+      "IHI": "2026-12-14",
+      "ITA": "2026-12-14",
+      "IYT": "2026-12-14",
+      "KRE": "2026-12-14",
+      "QQQ": "2026-12-14",
+      "SOXX": "2026-12-14",
+      "SPY": "2026-12-14",
+      "TLT": "2026-12-14",
+      "XAR": "2026-12-14",
+      "XBI": "2026-12-14",
+      "XHB": "2026-12-14",
+      "XME": "2026-12-14",
+      "XOP": "2026-12-14",
+      "XPH": "2026-12-14",
+      "XRT": "2026-12-14",
+      "XSD": "2026-12-14",
+      "XSW": "2026-12-14",
+      "XTN": "2026-12-14"
     },
-    "latest_scored_common_session": "2026-12-11",
-    "observed_completed_exchange_sessions": 66,
+    "latest_scored_common_session": "2026-12-14",
+    "observed_completed_exchange_sessions": 67,
     "provider": "yfinance_adjusted_close",
-    "source_max_date": "2026-12-11",
+    "source_max_date": "2026-12-14",
     "unresolved_forward_gap": null
   },
   "source_pins": {
