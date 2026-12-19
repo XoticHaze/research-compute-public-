@@ -600,6 +600,20 @@ jobs:
             exit 0
           fi
           test "$guard_rc" -eq 0
+          # Use the same exact accepted-prefix rule as the standalone publisher.
+          # An independent fresh-price rebuild must not rewrite accepted history.
+          p249_publish=false
+          if python -c 'import json,sys; from research.forward_p249_p266_shadow_r1 import current_publication_admitted; sys.exit(0 if current_publication_admitted(json.load(open(sys.argv[1]))) else 10)' "$p249"; then
+            test -f research/current/forward_p249_p266_shadow_r1.json
+            python research/p249_forward_prefix_integrity_r1.py \
+              --prior research/current/forward_p249_p266_shadow_r1.json \
+              --current "$p249"
+            p249_publish=true
+          else
+            p249_admission_rc=$?
+            test "$p249_admission_rc" -eq 10 || exit "$p249_admission_rc"
+            echo "P249_ECONOMIC_CURRENT_HELD_UNADMITTED=1"
+          fi
           mkdir -p research/current
           cp "$scoreboard" research/current/forward_market_scoreboard_r1.json
           cp "$allocator" research/current/forward_deterministic_allocator_r1.json
@@ -614,14 +628,8 @@ jobs:
           fi
           cp "$scoreboard" "$history_dir/$session_date.json"
           cp "$allocator" "$history_dir/$session_date.allocator.json"
-          # Only the canonical standalone predicate may advance funded-NAV economic CURRENT.
-          # A gap remains visible in the fresh scoreboard lane but retains the last stable P249 CURRENT.
-          if python -c 'import json,sys; from research.forward_p249_p266_shadow_r1 import current_publication_admitted; sys.exit(0 if current_publication_admitted(json.load(open(sys.argv[1]))) else 10)' "$p249"; then
+          if test "$p249_publish" = true; then
             cp "$p249" research/current/forward_p249_p266_shadow_r1.json
-          else
-            p249_admission_rc=$?
-            test "$p249_admission_rc" -eq 10 || exit "$p249_admission_rc"
-            echo "P249_ECONOMIC_CURRENT_HELD_UNADMITTED=1"
           fi
           cp "$p558" research/current/forward_p558_current_core_shadow_r1.json
           cp "$clo" research/current/forward_senior_clo_current_core_shadow_r1.json
@@ -643,3 +651,4 @@ jobs:
           fi
           git commit -m 'Forward: publish coherent current observer bundle'
           git push origin HEAD:main
+
