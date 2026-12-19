@@ -26,13 +26,13 @@
     "regime_is_not_timing_gate": true
   },
   "decision_use": "Prospective replication monitor for the developed-ex-US currency-hedge mechanism. Judge HEFA and DBEF against their own unhedged controls; report SPY only as opportunity cost.",
-  "elapsed_close_to_close_sessions": 66,
+  "elapsed_close_to_close_sessions": 68,
   "entry": {
     "date": "2026-09-14",
     "rule": "first common market-session close after registration"
   },
   "forward_session_clock_semantics": "forward_sessions is legacy inclusive-entry count; elapsed_close_to_close_sessions is the cross-program comparable elapsed clock",
-  "forward_sessions": 67,
+  "forward_sessions": 69,
   "frozen_sources": {
     "P426_HEFA": {
       "blob": "8e783a07b78f4f6efee8963c1d05f07792c12bff",
@@ -50,10 +50,10 @@
       "ref": "fe674e9b9cff72e9cf758c8bc6548124c6f8cf53"
     }
   },
-  "generated_at": "2026-12-18T02:45:54.192708+00:00",
-  "latest_common_market_date": "2026-12-16",
-  "market_data_asof": "2026-12-17",
-  "market_sessions_observed_including_entry": 67,
+  "generated_at": "2026-12-19T02:42:19.758171+00:00",
+  "latest_common_market_date": "2026-12-18",
+  "market_data_asof": "2026-12-18",
+  "market_sessions_observed_including_entry": 69,
   "program_id": "DEVELOPED_EXUS_CURRENCY_HEDGE",
   "regime_context": {
     "prior_completed_12m_uup_return": 0.0935401848,
@@ -67,16 +67,16 @@
   "scientific_forward_credit": true,
   "scorecard": {
     "DBEF": {
-      "EFA_return_bps": -905.6969,
-      "gross_return_bps": -233.6197,
-      "matched_excess_if_flattened_now_bps": 622.0772,
-      "net_if_flattened_now_bps": -283.6197
+      "EFA_return_bps": -716.5288,
+      "gross_return_bps": -45.6288,
+      "matched_excess_if_flattened_now_bps": 620.9,
+      "net_if_flattened_now_bps": -95.6288
     },
     "HEFA": {
-      "IEFA_return_bps": -888.2271,
-      "gross_return_bps": -232.8594,
-      "matched_excess_if_flattened_now_bps": 605.3677,
-      "net_if_flattened_now_bps": -282.8594
+      "IEFA_return_bps": -698.1437,
+      "gross_return_bps": -58.2148,
+      "matched_excess_if_flattened_now_bps": 589.9289,
+      "net_if_flattened_now_bps": -108.2148
     },
     "cost_interpretation": {
       "entry_cost_bps": 25.0,
@@ -84,15 +84,15 @@
       "reported_net_is_if_flattened_now": true
     },
     "mechanism": {
-      "SPY_return_bps": -828.0054,
+      "SPY_return_bps": -385.1636,
       "both_implementations_positive_vs_matched": true,
-      "mean_matched_excess_if_flattened_now_bps": 613.7224,
-      "mean_net_if_flattened_now_bps": -283.2396,
-      "opportunity_excess_vs_SPY_bps": 544.7658
+      "mean_matched_excess_if_flattened_now_bps": 605.4144,
+      "mean_net_if_flattened_now_bps": -101.9218,
+      "opportunity_excess_vs_SPY_bps": 283.2418
     }
   },
   "source": {
-    "panel_sha256": "4f5bc32bc216e8f2a13d85681cf60c1af55c316246d7f889baa965257645554d",
+    "panel_sha256": "e34bb27a5c8cdbd2c7a89a150a13452ac5e5ff8c14679ea8e128e6eabb8fb0b0",
     "provider": "Yahoo Finance via yfinance; research-only public data",
     "symbols": [
       "HEFA",
