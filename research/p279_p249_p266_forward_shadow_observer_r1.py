@@ -178,6 +178,56 @@ def _expected_forward_sessions(start: pd.Timestamp, completed_date: date) -> pd.
     return pd.DatetimeIndex(schedule.index).normalize()
 
 
+def _adjusted_download_close(start: str, end: str) -> pd.DataFrame:
+    raw = yf.download(ALL, start=start, end=end, auto_adjust=True, progress=False, threads=False)
+    close = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw
+    return close[ALL].dropna(how="all").astype(float)
+
+
+def _retry_missing_final_session(
+    close: pd.DataFrame, expected: pd.DatetimeIndex, now_cutoff: date
+) -> tuple[pd.DataFrame, dict[str, object]]:
+    """Try one same-provider narrow request; never compress gaps or reprice history."""
+    missing = expected.difference(close.index)
+    info: dict[str, object] = {"attempted": False, "status": "NOT_ELIGIBLE"}
+    if len(expected) < 3 or len(missing) != 1 or missing[0] != expected[-1]:
+        return close, info
+    wanted = expected[-3:]
+    overlap = wanted[:-1]
+    if not close.index.is_unique or not close.index.is_monotonic_increasing or close.index.max() != overlap[-1]:
+        return close, info
+    initial = close.loc[overlap, ALL].to_numpy()
+    if not np.isfinite(initial).all() or not (initial > 0).all():
+        return close, info
+    start = overlap[0].date().isoformat()
+    info.update(attempted=True, source="yfinance_adjusted_close",
+                requested_exchange_session=wanted[-1].date().isoformat(),
+                start_inclusive=start, end_exclusive=(wanted[-1].date()+timedelta(days=1)).isoformat(),
+                verified_overlap_count=0)
+    if wanted[-1].date() > now_cutoff:
+        info.update(attempted=False, status="AFTER_COMPLETED_CUTOFF")
+        return close, info
+    try:
+        fresh = _adjusted_download_close(start, str(info["end_exclusive"]))
+    except (KeyError, ValueError, OSError, RuntimeError):
+        info["status"] = "RETRY_SOURCE_UNAVAILABLE"
+        return close, info
+    # No future/nonexchange date, duplicate, missing close, different basis,
+    # or vintage revision may be blended into the original price path.
+    if not fresh.index.equals(wanted):
+        info["status"] = "RETRY_SESSION_SET_MISMATCH"
+        return close, info
+    values = fresh.loc[:, ALL].to_numpy()
+    if not np.isfinite(values).all() or not (values > 0).all():
+        info["status"] = "RETRY_INCOMPLETE_UNIVERSE"
+        return close, info
+    if not np.array_equal(initial, values[:-1]):
+        info["status"] = "RETRY_ADJUSTED_OVERLAP_MISMATCH"
+        return close, info
+    info.update(status="RECOVERED_FINAL_EXCHANGE_SESSION", verified_overlap_count=len(overlap))
+    return pd.concat([close, fresh.iloc[[-1]]]), info
+
+
 def _held_symbols_ready(day: pd.Series, state: dict[str, dict[str, float]]) -> bool:
     """Only score a date when both frozen arms have actual paired daily closes."""
     held = set(state["p249_core"]) | set(state["p249_plus_p266"])
@@ -384,11 +434,12 @@ def main() -> None:
     now = datetime.now(timezone.utc)
     completed_data_date = _completed_market_data_date(now)
     end = (completed_data_date + timedelta(days=1)).isoformat()
-    raw = yf.download(ALL, start=START_DOWNLOAD, end=end, auto_adjust=True, progress=False, threads=False)
-    close = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw
-    close = close[ALL].dropna(how="all").astype(float)
+    close = _adjusted_download_close(START_DOWNLOAD, end)
     if close.empty:
         raise RuntimeError("no price data returned")
+    decision_date = DECISION_AT.tz_convert(None).normalize()
+    forward_ix = _expected_forward_sessions(decision_date, completed_data_date)
+    close, final_session_retry = _retry_missing_final_session(close, forward_ix, completed_data_date)
 
     latest_by_symbol = {}
     for symbol in ALL:
@@ -401,9 +452,7 @@ def main() -> None:
         if source_max_date is not None and value != source_max_date
     )
 
-    decision_date = DECISION_AT.tz_convert(None).normalize()
     ret = _observed_close_returns(close)
-    forward_ix = _expected_forward_sessions(decision_date, completed_data_date)
     observed_forward_ix = ret.index[(ret.index >= decision_date) & (ret.index <= pd.Timestamp(completed_data_date))]
     unexpected_forward_ix = observed_forward_ix.difference(forward_ix)
     if len(unexpected_forward_ix):
@@ -516,6 +565,7 @@ def main() -> None:
         "status": "SOURCE_GAP_UNRESOLVED" if unresolved_gap else ("FORWARD_OBSERVING" if len(rows) else "BASELINE_FROZEN_NO_FORWARD_CLOSES"),
         "source_health": {
             "provider": "yfinance_adjusted_close",
+            "final_session_retry": final_session_retry,
             "completed_session_request_date": completed_data_date.isoformat(),
             "exchange_calendar": "NYSE:pandas_market_calendars==5.5.0:exchange_calendars==4.13.2",
             "expected_completed_exchange_sessions": int(len(forward_ix)),

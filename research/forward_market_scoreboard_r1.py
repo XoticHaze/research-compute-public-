@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 from datetime import datetime, timezone
@@ -675,8 +676,50 @@ def _decision_chain(lanes: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _load_ledger_copies(root: Path, name: str) -> dict[str, Any] | None:
+    """Reject conflicting transport copies of a canonical scoreboard input.
+
+    A recursive artifact root can contain multiple copies of the same producer
+    basename. Never select one by directory enumeration order. Byte-identical
+    copies are safe; a conflicting copy fails closed without exposing paths or
+    input contents in public logs.
+    """
+    matches = sorted(root.rglob(name))
+    if not matches:
+        return None
+    raw = matches[0].read_bytes()
+    digest = hashlib.sha256(raw).digest()
+    for path in matches[1:]:
+        if hashlib.sha256(path.read_bytes()).digest() != digest:
+            raise ValueError(f"CONFLICTING_SCOREBOARD_INPUT:{name}")
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        raise ValueError(f"INVALID_SCOREBOARD_INPUT:{name}")
+    return payload
+
+
+def _load_prospective_ledger(root: Path) -> dict[str, Any] | None:
+    """Use the freshly resolved ledger, never the prior-current history copy.
+
+    The report job intentionally stages both a historical main snapshot under
+    prior-current/ and a newly resolved producer under prospective-current/.
+    They are different authorities, not conflicting copies of one current
+    artifact. Conflicting duplicates *within* the selected current producer
+    directory still fail closed through _load.
+    """
+    name = "forward_prospective_cohort_ledger_r1.json"
+    current = root / "prospective-current"
+    if current.is_dir():
+        if not (current / name).is_file():
+            raise ValueError("CURRENT_PROSPECTIVE_LEDGER_NOT_MATERIALIZED")
+        return _load_ledger_copies(current, name)
+    if (root / "prior-current" / name).is_file():
+        raise ValueError("CURRENT_PROSPECTIVE_LEDGER_NOT_MATERIALIZED")
+    return _load_ledger_copies(root, name)
+
+
 def build(root: Path) -> dict[str, Any]:
-    ledger = _load(root, "forward_prospective_cohort_ledger_r1.json")
+    ledger = _load_prospective_ledger(root)
     p438_predecessor = _p438_semiconductor_predecessor(
         _load(root, "p438_semiconductor_forward_mtd_r1.json")
     )
