@@ -26,3 +26,21 @@ test('misdeclared and oversized local selector are rejected without Service Bind
   assert.equal((await createJ11Caller().fetch(huge,bound)).status,400);
   assert.equal(calls,0);
 });
+
+test('concurrent validated selectors consume only one local allowance',async()=>{
+  let calls=0;
+  const caller=createJ11Caller();
+  const bound={NVIDIA_SERVICE:{fetch:async()=>{calls++;return Response.json(result())}}};
+  const replies=await Promise.all([caller.fetch(request(),bound),caller.fetch(request(),bound)]);
+  assert.deepEqual(replies.map(r=>r.status).sort((a,b)=>a-b),[200,409]);
+  assert.equal(calls,1);
+});
+
+test('invalid selector leaves the authorization usable for the first valid request',async()=>{
+  let calls=0;
+  const caller=createJ11Caller();
+  const bound={NVIDIA_SERVICE:{fetch:async()=>{calls++;return Response.json(result())}}};
+  assert.equal((await caller.fetch(request({...sel,observed_routes:'bad'}),bound)).status,400);
+  assert.equal((await caller.fetch(request(),bound)).status,200);
+  assert.equal(calls,1);
+});

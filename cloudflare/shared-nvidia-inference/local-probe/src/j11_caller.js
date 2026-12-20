@@ -48,6 +48,9 @@ export function createJ11Caller(){
        !selector.observed_routes.every(x=>typeof x==='string'&&/^[a-z]{3,15}$/.test(x)))
       return reply(400,{classification:'j11_selector_rejected'});
     if(typeof env?.NVIDIA_SERVICE?.fetch!=='function')return reply(503,{classification:'private_binding_unavailable'});
+    // Selector parsing yields. Recheck immediately before the synchronous claim.
+    // This is per caller instance, not a replacement for the controller's durable reservation.
+    if(used) return reply(409,{classification:'j11_replay_denied'});
     used=true; // One attempt even for indeterminate transport; no blind replay.
     let upstream;
     try{upstream=await env.NVIDIA_SERVICE.fetch(new Request(TARGET,{
