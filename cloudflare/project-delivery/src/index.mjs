@@ -1,6 +1,7 @@
 // One reusable private asset delivery Worker. No Cloudflare management APIs, no credentials, no dynamic Worker creation.
 import {SCHEMA,CONTROL_HOST,STUDIO_HOST,DELIVERY_ROOT,isId,isSha,validHost,validHostSlot,validProject,hostPolicy,validPath,validateManifest,validateActivation,contentType} from './policy.mjs';
 import {verifiedOwner} from './auth.mjs';
+import {ingestionHost,grantIngestion,revokeIngestion,serveIngestion,ingestionLedger} from './ingestion.mjs';
 const MAX_META=90000;
 const RHEAD={'cache-control':'private, no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-robots-tag':'noindex, nofollow, noarchive','cross-origin-resource-policy':'same-origin'};
 function reply(obj,status=200){return new Response(JSON.stringify(obj),{status,headers:{...RHEAD,'content-type':'application/json; charset=utf-8'}})}
@@ -66,11 +67,14 @@ async function serve(req,env,u,fetcher){
 }
 export async function handleRequest(req,env,fetcher=fetch){
  let u;try{u=new URL(req.url)}catch{return no(400)}
+ if(u.hostname===ingestionHost(env))return serveIngestion(req,env,u);
  if(u.hostname===env?.CONTROL_HOSTNAME){
   if(!['POST','PUT'].includes(req.method))return no(405);
   try{await controllerAuth(req,env,fetcher)}catch{return no(403)}
   try{
    if(req.method==='POST' && !jsonSameOrigin(req,u))return no(403);
+   if(req.method==='POST'&&u.pathname==='/v1/ingestion/grant')return await grantIngestion(req,env,jsonBody);
+   if(req.method==='POST'&&u.pathname==='/v1/ingestion/revoke')return await revokeIngestion(req,env,jsonBody);
    if(req.method==='POST'&&u.pathname==='/v1/prepare')return await prepare(req,env);
    if(req.method==='POST'&&u.pathname==='/v1/activate')return await activate(req,env);
    if(req.method==='PUT'&&u.pathname.startsWith('/v1/upload/')){
@@ -88,6 +92,7 @@ export class ReleaseLedger{
  constructor(state,env){this.state=state;this.env=env}
  async fetch(req){
   const path=new URL(req.url).pathname;
+  if(path.startsWith('/ingestion/'))return ingestionLedger(req,this.state,this.env,path.slice('/ingestion/'.length));
   if(path==='/current'&&req.method==='GET'){
    const val=await this.state.storage.get('active');return val?reply(val):no(404);
   }
