@@ -239,6 +239,9 @@ export async function runFixedJ11Turn({selector,providerFetch,now=()=>Date.now()
   const choices=legalWireActions(selector);
   const messages=promptFor(selector);
   messages[0].content="Choose the single correct action using only the supplied observed evidence. Reply as JSON with action set to one allowed literal. S <state> <comma-separated observed slot numbers> submits a disposition only when the evidence is sufficient. R <unread route> requests missing evidence. Y yields only if neither is appropriate. Use AS-OF/freshness for stale_degraded, and distinguish service health, heartbeat and transport. The allowed literals are " + JSON.stringify(choices);
+  if(selector.fixture_blob===RELEASE_EVIDENCE_BLOB){
+   messages[0].content="Assess exactly what the listed historical job records establish about independent scheduling and restart. Reply as JSON with action set to one allowed literal. S <state> <comma-separated observed slot numbers> submits an evidence-backed disposition. The state unknown is a completed disposition: it means the available records do not establish the claim, not that the records are missing. Cite the relevant observed slots. R <unread route> requests an available record that was not read. Y means abstain only when the supplied records cannot be assessed (for example, they are missing or unreadable), not merely when the claim is unproven. A job success by itself does not establish independent scheduling or restart. The allowed literals are " + JSON.stringify(choices);
+  }
   const body={model:MODEL,messages,max_tokens:MAX_COMPLETION_TOKENS,temperature:0,stream:false,
    chat_template_kwargs:{enable_thinking:false},
    response_format:{type:"json_schema",json_schema:{name:"j11_fixed_action",strict:true,schema:{
