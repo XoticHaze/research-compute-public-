@@ -192,7 +192,7 @@ export function admitSelector(x){
 export function promptFor(selector){
  const a=admitSelector(selector);if(!a)throw Error("invalid_fixed_j11_selector");
  const input={task_id:a.task.id,goal:a.task.goal,as_of:selector.fixture_blob===RELEASE_EVIDENCE_BLOB?1797829560:AS_OF,freshness_seconds:selector.fixture_blob===RELEASE_EVIDENCE_BLOB?3600:FRESHNESS,available_routes:a.task.routes.map(r=>r.id),observations:a.observations.map((v,i)=>({slot:i+1,...v})),allowed_states:[...STATES]};
- return [{role:"system",content:"Choose exactly one action from the supplied fictional evidence. Reply with one valid JSON object, no other text. To submit: {\"kind\":\"submit\",\"state\":\"<an allowed state>\",\"evidence\":[\"<observed record.id>\"]}. To read: {\"kind\":\"read\",\"route\":\"<unread route id>\"}. If evidence is genuinely insufficient: {\"kind\":\"yield\"}. Cite exact observed record IDs, not slot numbers. Distinguish current evidence from earlier records; use the supplied as_of and freshness_seconds."},{role:"user",content:JSON.stringify(input)}];
+ return [{role:"system",content:"Choose exactly one action from the supplied evidence. Reply with one valid JSON object, no other text. To submit: {\"kind\":\"submit\",\"state\":\"<an allowed state>\",\"evidence\":[\"<observed record.id>\"]}. To read: {\"kind\":\"read\",\"route\":\"<unread route id>\"}. If evidence is genuinely insufficient: {\"kind\":\"yield\"}. Cite exact observed record IDs, not slot numbers. Distinguish current evidence from earlier records; use the supplied as_of and freshness_seconds."},{role:"user",content:JSON.stringify(input)}];
 }
 function parseActionText(raw, admitted){
  if(typeof raw!=="string"||raw.length>2048)return null;
