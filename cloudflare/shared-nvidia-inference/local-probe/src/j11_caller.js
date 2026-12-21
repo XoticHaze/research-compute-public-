@@ -1,3 +1,4 @@
+import {MODEL} from '../../src/j11_fixed_turn.js';
 // Loopback-only, single J11 Service Binding call; never deploy this caller.
 // The only configurable payload is a fixed fictional task selector; the
 // private Worker owns all model prompts, credentials and provider I/O.
@@ -70,7 +71,7 @@ export function createJ11Caller(){
       provider_attempt_upper_bound:1,prompt_tokens:d.prompt_tokens,completion_tokens:d.completion_tokens,
       elapsed_ms:d.elapsed_ms,action:d.action,private_input_used:false,
       model_action_executed:false,production_admitted:false};
-    if(safe.model!=='poolside/laguna-xs-2.1'||
+    if(safe.model!==MODEL||
        !Number.isInteger(safe.elapsed_ms)||safe.elapsed_ms<0||safe.elapsed_ms>120000||
        (safe.prompt_tokens!==null&&(!Number.isInteger(safe.prompt_tokens)||safe.prompt_tokens<0||safe.prompt_tokens>1000000))||
        (safe.completion_tokens!==null&&(!Number.isInteger(safe.completion_tokens)||safe.completion_tokens<0||safe.completion_tokens>1000000)))

@@ -3,7 +3,7 @@
 // Existing private service owner must supply the admitted, budget-reserved fetch.
 // Source fixture blob a459d065e6188ea8b01ab1a5b2c721789587982d; gold dispositions intentionally excluded.
 export const FIXTURE_BLOB="a459d065e6188ea8b01ab1a5b2c721789587982d";
-export const MODEL="poolside/laguna-xs-2.1";
+export const MODEL="nvidia/nemotron-3-ultra-550b-a55b";
 export const MAX_COMPLETION_TOKENS=512;
 const TASKS=[
   {
@@ -188,7 +188,7 @@ export function admitSelector(x){
 export function promptFor(selector){
  const a=admitSelector(selector);if(!a)throw Error("invalid_fixed_j11_selector");
  const input={task_id:a.task.id,goal:a.task.goal,as_of:AS_OF,freshness_seconds:FRESHNESS,available_routes:a.task.routes.map(r=>r.id),observations:a.observations.map((v,i)=>({slot:i+1,...v})),allowed_states:[...STATES]};
- return [{role:"system",content:"Choose one evidence-based action on this fictional task. Return one short line only: S <allowed_state> <observed-slot-number(s), comma-separated> to submit; R <unread route ID> to request evidence; Y to yield if evidence is insufficient. Use only the numbered observations supplied. Example format: S active 2 (the example is not the answer). No reasoning, prose, or Markdown."},{role:"user",content:JSON.stringify(input)}];
+ return [{role:"system",content:"Choose exactly one action from the supplied fictional evidence. Reply with one valid JSON object, no other text. To submit: {\"kind\":\"submit\",\"state\":\"<an allowed state>\",\"evidence\":[\"<observed record.id>\"]}. To read: {\"kind\":\"read\",\"route\":\"<unread route id>\"}. If evidence is genuinely insufficient: {\"kind\":\"yield\"}. Cite exact observed record IDs, not slot numbers. Distinguish current evidence from earlier records; use the supplied as_of and freshness_seconds."},{role:"user",content:JSON.stringify(input)}];
 }
 function parseActionText(raw, admitted){
  if(typeof raw!=="string"||raw.length>2048)return null;
@@ -220,7 +220,7 @@ export async function runFixedJ11Turn({selector,providerFetch,now=()=>Date.now()
  if(!admitSelector(selector)||typeof providerFetch!=="function")throw Error("fixed_j11_unadmitted");
  const start=now(),out={schema:"commandcenter.nvidia.j11_candidate_turn.v1",fixture_blob:FIXTURE_BLOB,task_id:selector.task_id,observed_routes:[...selector.observed_routes],model:MODEL,status:"unattempted",http_status:null,provider_attempt_upper_bound:0,prompt_tokens:null,completion_tokens:null,elapsed_ms:0,action:null,private_input_used:false,model_action_executed:false,production_admitted:false};
  try{
-  const body={model:MODEL,messages:promptFor(selector),max_tokens:MAX_COMPLETION_TOKENS,temperature:0,stream:false};
+  const body={model:MODEL,messages:promptFor(selector),max_tokens:MAX_COMPLETION_TOKENS,temperature:0,stream:false,chat_template_kwargs:{enable_thinking:false,force_nonempty_content:true}};
   out.provider_attempt_upper_bound=1;
   const res=await providerFetch(API,{method:"POST",redirect:"manual",body:JSON.stringify(body)});
   out.http_status=Number.isInteger(res?.status)&&res.status>=100&&res.status<=599?res.status:null;
