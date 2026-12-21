@@ -5,7 +5,7 @@ const DEST="https://cc-shared-nvidia-inference.invalid/internal/diagnostics/nvid
 const LOCAL="/quote-artifact-step";
 const HEADERS={"Content-Type":"application/json","Cache-Control":"no-store"};
 const reply=(status,value)=>new Response(JSON.stringify(value),{status,headers:HEADERS});
-export function createQuoteArtifactCaller(){
+export function createQuoteArtifactCaller(continuation=null){
  let initial=null,revisionDone=false,draftDone=false;
  return {async fetch(request,env){
    const u=new URL(request.url);
@@ -16,11 +16,22 @@ export function createQuoteArtifactCaller(){
      return reply(400,{error:"invalid_selector"});
    let input;try{input=await request.json();}catch{return reply(400,{error:"invalid_selector"});}
    if(!admitStep(input))return reply(400,{error:"invalid_selector"});
+   if(continuation){
+     try{return await continuation.run(input,()=>forwardQuote(input,env),typeof env?.NVIDIA_SERVICE?.fetch==="function");}
+     catch{return reply(503,{error:"quote_context_unavailable_no_replay"});}
+   }
    if(input.stage===0&&draftDone)return reply(409,{error:"draft_replay"});
    if(input.stage===1&&(!draftDone||revisionDone||input.source!==initial))
      return reply(409,{error:"revision_unbound_or_replay"});
    if(!env?.NVIDIA_SERVICE?.fetch)return reply(503,{error:"binding_unavailable"});
    if(input.stage===0)draftDone=true;else revisionDone=true;
+   const result=await forwardQuote(input,env);
+   if(input.stage===0&&result.status===200)initial=(await result.clone().json()).source;
+   return result;
+ }};
+}
+async function forwardQuote(input,env){
+   if(!env?.NVIDIA_SERVICE?.fetch)return reply(503,{error:"binding_unavailable"});
    let response;
    try{const body=JSON.stringify(input);
      response=await env.NVIDIA_SERVICE.fetch(new Request(DEST,{
@@ -44,13 +55,11 @@ export function createQuoteArtifactCaller(){
    if(receipt.status==="candidate_unexecuted"&&
      (!candidate||receipt.http_status!==200||receipt.source_valid_shape!==true))
      return reply(503,{error:"invalid_source_receipt"});
-   if(input.stage===0)initial=candidate;
    const safe={schema:receipt.schema,stage:input.stage,model:receipt.model,
      provider_calls:1,status:receipt.status,http_status:receipt.http_status,
      elapsed_ms:receipt.elapsed_ms,source:candidate,
      synthetic_only:true,private_input_used:false,model_code_executed:false,
      commands_executed:false,production_admitted:false};
    return reply(candidate?200:503,safe);
- }};
 }
 export default createQuoteArtifactCaller();
