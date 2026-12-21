@@ -3,7 +3,7 @@
 // Existing private service owner must supply the admitted, budget-reserved fetch.
 // Source fixture blob a459d065e6188ea8b01ab1a5b2c721789587982d; gold dispositions intentionally excluded.
 export const FIXTURE_BLOB="a459d065e6188ea8b01ab1a5b2c721789587982d";
-export const MODEL="nvidia/nemotron-3-ultra-550b-a55b";
+export const MODEL="nvidia/nemotron-3.5-lightning-30b-a3b";
 export const MAX_COMPLETION_TOKENS=512;
 const TASKS=[
   {
@@ -216,18 +216,41 @@ export function candidateAction(selector,raw){
  if(keys(v,"kind")&&v.kind==="yield")return v;
  return null;
 }
+// Provider-native constrained choice. The engine still validates exact evidence and score
+// after decoding; a legal completion shape is not an accepted decision.
+function legalWireActions(selector){
+ const a=admitSelector(selector);
+ const out=["Y",...a.task.routes.filter(r=>!selector.observed_routes.includes(r.id)).map(r=>"R "+r.id)];
+ const n=a.observations.length;
+ for(let mask=1;mask<(1<<n);mask++){
+   const slots=Array.from({length:n},(_,j)=>j+1).filter(j=>mask&(1<<(j-1))).join(",");
+   for(const state of STATES)out.push("S "+state+" "+slots);
+ }
+ return out;
+}
 export async function runFixedJ11Turn({selector,providerFetch,now=()=>Date.now()}){
  if(!admitSelector(selector)||typeof providerFetch!=="function")throw Error("fixed_j11_unadmitted");
  const start=now(),out={schema:"commandcenter.nvidia.j11_candidate_turn.v1",fixture_blob:FIXTURE_BLOB,task_id:selector.task_id,observed_routes:[...selector.observed_routes],model:MODEL,status:"unattempted",http_status:null,provider_attempt_upper_bound:0,prompt_tokens:null,completion_tokens:null,elapsed_ms:0,action:null,private_input_used:false,model_action_executed:false,production_admitted:false};
  try{
-  const body={model:MODEL,messages:promptFor(selector),max_tokens:MAX_COMPLETION_TOKENS,temperature:0,stream:false,chat_template_kwargs:{enable_thinking:false,force_nonempty_content:true}};
+  const choices=legalWireActions(selector);
+  const messages=promptFor(selector);
+  messages[0].content="Choose the single correct action using only this fictional observed evidence. Reply as JSON with action set to one allowed literal. S <state> <comma-separated observed slot numbers> submits a disposition only when the evidence is sufficient. R <unread route> requests missing evidence. Y yields only if neither is appropriate. Use AS-OF/freshness for stale_degraded, and distinguish service health, heartbeat and transport. The allowed literals are " + JSON.stringify(choices);
+  const body={model:MODEL,messages,max_tokens:MAX_COMPLETION_TOKENS,temperature:0,stream:false,
+   chat_template_kwargs:{enable_thinking:false},
+   response_format:{type:"json_schema",json_schema:{name:"j11_fixed_action",strict:true,schema:{
+    type:"object",additionalProperties:false,required:["action"],
+    properties:{action:{type:"string",enum:choices}}
+   }}}};
   out.provider_attempt_upper_bound=1;
   const res=await providerFetch(API,{method:"POST",redirect:"manual",body:JSON.stringify(body)});
   out.http_status=Number.isInteger(res?.status)&&res.status>=100&&res.status<=599?res.status:null;
   if(out.http_status!==200){out.status=out.http_status===429?"rate_limited":"provider_unavailable";return out;}
   const d=await res.json();
   out.prompt_tokens=count(d?.usage?.prompt_tokens);out.completion_tokens=count(d?.usage?.completion_tokens);
-  out.action=candidateAction(selector,d?.choices?.[0]?.message?.content);
+  const raw=d?.choices?.[0]?.message?.content;
+  let wire=null;
+  if(typeof raw==="string"&&raw.length<=2048){try{wire=JSON.parse(raw);}catch{}}
+  out.action=keys(wire,"action")&&choices.includes(wire.action)?candidateAction(selector,wire.action):null;
   out.status=out.action?"candidate_unexecuted":"format_or_boundary_rejected";
  }catch{out.status="transport_or_decode_failure";}
  finally{out.elapsed_ms=Math.max(0,Math.min(120000,now()-start));}
