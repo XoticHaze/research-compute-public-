@@ -1,6 +1,7 @@
 // Bounded private-only J11 turn. This is a handler for the existing
 // cc-shared-nvidia-inference Service Binding, not a public endpoint.
 // No operator prompt/model/URL, tool execution, or credential export.
+import {MODEL} from './j11_fixed_turn.js';
 const PATH = '/internal/diagnostics/nvidia-j11';
 const RESPONSE_HEADERS = {'Content-Type':'application/json','Cache-Control':'no-store'};
 const SAFE_STATES = new Set([
@@ -59,7 +60,7 @@ function safeResult(input, selector, admitted) {
       !(input.http_status===null || (Number.isInteger(input.http_status) && input.http_status>=100 && input.http_status<=599))) return null;
   const tokens=['prompt_tokens','completion_tokens'];
   if (tokens.some(k=>input[k]!==null && !(Number.isInteger(input[k]) && input[k]>=0 && input[k]<=1000000))) return null;
-  if (input.model!=='poolside/laguna-xs-2.1') return null;
+  if (input.model!==MODEL) return null;
   const action=input.action;
   if(input.status==='candidate_unexecuted') {
     if(!action || typeof action!=='object' || Array.isArray(action))return null;
