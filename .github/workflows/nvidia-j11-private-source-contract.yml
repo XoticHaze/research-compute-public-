@@ -5,19 +5,28 @@ on:
     paths:
       - 'cloudflare/shared-nvidia-inference/**'
       - '.github/workflows/nvidia-j11-private-source-contract.yml'
+  pull_request:
+    branches: [release/nvidia-j11-v2-isolated-20261128]
+    types: [opened, synchronize, reopened]
 permissions:
   contents: read
 jobs:
   j11-offline:
+    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/nvidia-j11-evidence-hosted-proof-20261221')
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
+      - name: Read back the exact source tested
+        env:
+          EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
       - name: No Cloudflare credentials, no NVIDIA requests, source tests only
         working-directory: cloudflare/shared-nvidia-inference
         run: |
