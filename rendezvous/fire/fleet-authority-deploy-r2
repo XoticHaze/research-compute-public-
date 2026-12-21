@@ -1,9 +1,0 @@
-{
-  "schema": "fleet_authority.deploy.r2",
-  "requested_at": "2026-10-07T14:34:00-05:00",
-  "purpose": "redeploy current fleet-authority source so reusable exact-SHA Source Vault bootstrap policy matches current source authority",
-  "credential_route": "CLOUDFLARE_DEPLOY_TOKEN_R2",
-  "source_merge_sha": "CURRENT_MAIN",
-  "expected_workflow_blob": "21d664ad82cfe646b5e07674b914c2b1113e3472",
-  "attempt": 5
-}
