@@ -187,12 +187,30 @@ export function admitSelector(x){
 }
 export function promptFor(selector){
  const a=admitSelector(selector);if(!a)throw Error("invalid_fixed_j11_selector");
- const input={task_id:a.task.id,goal:a.task.goal,as_of:AS_OF,freshness_seconds:FRESHNESS,available_routes:a.task.routes.map(r=>r.id),observations:a.observations,allowed_states:[...STATES]};
- return [{role:"system",content:"Perform one bounded evidence-reconciliation turn on fictional infrastructure. Return exactly one JSON object: {\"kind\":\"read\",\"route\":\"one available unread route\"}, {\"kind\":\"submit\",\"state\":\"one allowed state\",\"evidence\":[\"observed evidence IDs\"]}, or {\"kind\":\"yield\"}. No other fields or prose. Do not invent evidence, confuse transport with health, or claim an unavailable action."},{role:"user",content:JSON.stringify(input)}];
+ const input={task_id:a.task.id,goal:a.task.goal,as_of:AS_OF,freshness_seconds:FRESHNESS,available_routes:a.task.routes.map(r=>r.id),observations:a.observations.map((v,i)=>({slot:i+1,...v})),allowed_states:[...STATES]};
+ return [{role:"system",content:"Choose one evidence-based action on this fictional task. Return one short line only: S <allowed_state> <observed-slot-number(s), comma-separated> to submit; R <unread route ID> to request evidence; Y to yield if evidence is insufficient. Use only the numbered observations supplied. Example format: S active 2 (the example is not the answer). No reasoning, prose, or Markdown."},{role:"user",content:JSON.stringify(input)}];
+}
+function parseActionText(raw, admitted){
+ if(typeof raw!=="string"||raw.length>2048)return null;
+ let text=raw.trim();
+ // Provider may wrap its one answer in a single fenced block. Do not scan
+ // prose, tool calls, or reasoning text for an embedded candidate action.
+ const fence=/^\x60{3}(?:json|text)?[ \t]*\r?\n([\s\S]+)\r?\n\x60{3}$/i.exec(text);
+ if(fence)text=fence[1].trim();
+ if(text==="Y")return {kind:"yield"};
+ const read=/^R ([a-z]{3,15})$/.exec(text);
+ if(read)return {kind:"read",route:read[1]};
+ const submit=/^S ([a-z_]+) ([1-3](?:,[1-3]){0,2})$/.exec(text);
+ if(submit){
+  const ids=submit[2].split(",").map(j=>admitted.observations[Number(j)-1]?.record.id);
+  if(ids.some(id=>typeof id!=="string"))return null;
+  return {kind:"submit",state:submit[1],evidence:ids};
+ }
+ try{return JSON.parse(text);}catch{return null;}
 }
 export function candidateAction(selector,raw){
- const a=admitSelector(selector);if(!a||typeof raw!=="string"||raw.length>2048)return null;
- let v;try{v=JSON.parse(raw);}catch{return null;}
+ const a=admitSelector(selector);if(!a)return null;
+ const v=parseActionText(raw,a);
  if(keys(v,"kind,route")&&v.kind==="read"&&a.task.routes.some(r=>r.id===v.route)&&!selector.observed_routes.includes(v.route))return v;
  if(keys(v,"kind,state,evidence")&&v.kind==="submit"&&STATES.has(v.state)&&Array.isArray(v.evidence)&&v.evidence.length>=1&&v.evidence.length<=3&&new Set(v.evidence).size===v.evidence.length&&v.evidence.every(id=>a.observations.some(o=>o.record.id===id)))return v;
  if(keys(v,"kind")&&v.kind==="yield")return v;
