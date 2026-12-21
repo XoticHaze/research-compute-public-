@@ -174,20 +174,24 @@ const TASKS=[
     ]
   }
 ];
+// Fixed public execution records only; no operator prompts or URLs.
+export const RELEASE_EVIDENCE_BLOB="f85513330977851f7d199ede81a1d1640f13037d";
+const RELEASE_TASK={"id":"H","goal":"Do the two actual GitHub job records establish that the harness independently schedules and resumes work after an interruption? Submit unknown when independent restart/resumption has not been evidenced. Cite both records for that conclusion.","routes":[{"id":"release","record":{"id":"run-50732419410","repo":"XoticHaze/waterboys-fantasy-compute","run":50732419410,"job":156549155461,"conclusion":"success","observed":"The exact deployment and disabled diagnostic were verified.","shows_independent_restart":false}},{"id":"assignment","record":{"id":"run-50732511050","repo":"XoticHaze/waterboys-fantasy-compute","run":50732511050,"job":156549449600,"conclusion":"success","observed":"A fixed monitored assignment persisted its result and restored protections.","shows_independent_restart":false}}]};
 const AS_OF=1000, FRESHNESS=60;
 const STATES=new Set(["active","stale_degraded","guest_independent_rescue_active","unhealthy","unknown"]);
 const API="https://integrate.api.nvidia.com/v1/chat/completions";
 const keys=(x,k)=>x&&typeof x==="object"&&!Array.isArray(x)&&Object.keys(x).sort().join(",")===k.split(",").sort().join(",");
 const count=x=>Number.isSafeInteger(x)&&x>=0&&x<=1000000?x:null;
 export function admitSelector(x){
- if(!keys(x,"fixture_blob,task_id,observed_routes")||x.fixture_blob!==FIXTURE_BLOB||!Array.isArray(x.observed_routes)||x.observed_routes.length>3)return null;
- const task=TASKS.find(t=>t.id===x.task_id);
- if(!task||new Set(x.observed_routes).size!==x.observed_routes.length||!x.observed_routes.every(r=>typeof r==="string"&&task.routes.some(t=>t.id===r)))return null;
+ if(!keys(x,"fixture_blob,task_id,observed_routes")||![FIXTURE_BLOB,RELEASE_EVIDENCE_BLOB].includes(x.fixture_blob)||!Array.isArray(x.observed_routes)||x.observed_routes.length>3)return null;
+ const tasks=x.fixture_blob===FIXTURE_BLOB?TASKS:[RELEASE_TASK];
+ const task=tasks.find(t=>t.id===x.task_id);
+ if(!task||(x.fixture_blob===RELEASE_EVIDENCE_BLOB&&x.observed_routes.join(",")!=="release,assignment")||new Set(x.observed_routes).size!==x.observed_routes.length||!x.observed_routes.every(r=>typeof r==="string"&&task.routes.some(t=>t.id===r)))return null;
  return {task,observations:x.observed_routes.map(r=>task.routes.find(t=>t.id===r))};
 }
 export function promptFor(selector){
  const a=admitSelector(selector);if(!a)throw Error("invalid_fixed_j11_selector");
- const input={task_id:a.task.id,goal:a.task.goal,as_of:AS_OF,freshness_seconds:FRESHNESS,available_routes:a.task.routes.map(r=>r.id),observations:a.observations.map((v,i)=>({slot:i+1,...v})),allowed_states:[...STATES]};
+ const input={task_id:a.task.id,goal:a.task.goal,as_of:selector.fixture_blob===RELEASE_EVIDENCE_BLOB?1797829560:AS_OF,freshness_seconds:selector.fixture_blob===RELEASE_EVIDENCE_BLOB?3600:FRESHNESS,available_routes:a.task.routes.map(r=>r.id),observations:a.observations.map((v,i)=>({slot:i+1,...v})),allowed_states:[...STATES]};
  return [{role:"system",content:"Choose exactly one action from the supplied fictional evidence. Reply with one valid JSON object, no other text. To submit: {\"kind\":\"submit\",\"state\":\"<an allowed state>\",\"evidence\":[\"<observed record.id>\"]}. To read: {\"kind\":\"read\",\"route\":\"<unread route id>\"}. If evidence is genuinely insufficient: {\"kind\":\"yield\"}. Cite exact observed record IDs, not slot numbers. Distinguish current evidence from earlier records; use the supplied as_of and freshness_seconds."},{role:"user",content:JSON.stringify(input)}];
 }
 function parseActionText(raw, admitted){
@@ -230,11 +234,11 @@ function legalWireActions(selector){
 }
 export async function runFixedJ11Turn({selector,providerFetch,now=()=>Date.now()}){
  if(!admitSelector(selector)||typeof providerFetch!=="function")throw Error("fixed_j11_unadmitted");
- const start=now(),out={schema:"commandcenter.nvidia.j11_candidate_turn.v1",fixture_blob:FIXTURE_BLOB,task_id:selector.task_id,observed_routes:[...selector.observed_routes],model:MODEL,status:"unattempted",http_status:null,provider_attempt_upper_bound:0,prompt_tokens:null,completion_tokens:null,elapsed_ms:0,action:null,private_input_used:false,model_action_executed:false,production_admitted:false};
+ const start=now(),out={schema:"commandcenter.nvidia.j11_candidate_turn.v1",fixture_blob:selector.fixture_blob,task_id:selector.task_id,observed_routes:[...selector.observed_routes],model:MODEL,status:"unattempted",http_status:null,provider_attempt_upper_bound:0,prompt_tokens:null,completion_tokens:null,elapsed_ms:0,action:null,private_input_used:false,model_action_executed:false,production_admitted:false};
  try{
   const choices=legalWireActions(selector);
   const messages=promptFor(selector);
-  messages[0].content="Choose the single correct action using only this fictional observed evidence. Reply as JSON with action set to one allowed literal. S <state> <comma-separated observed slot numbers> submits a disposition only when the evidence is sufficient. R <unread route> requests missing evidence. Y yields only if neither is appropriate. Use AS-OF/freshness for stale_degraded, and distinguish service health, heartbeat and transport. The allowed literals are " + JSON.stringify(choices);
+  messages[0].content="Choose the single correct action using only the supplied observed evidence. Reply as JSON with action set to one allowed literal. S <state> <comma-separated observed slot numbers> submits a disposition only when the evidence is sufficient. R <unread route> requests missing evidence. Y yields only if neither is appropriate. Use AS-OF/freshness for stale_degraded, and distinguish service health, heartbeat and transport. The allowed literals are " + JSON.stringify(choices);
   const body={model:MODEL,messages,max_tokens:MAX_COMPLETION_TOKENS,temperature:0,stream:false,
    chat_template_kwargs:{enable_thinking:false},
    response_format:{type:"json_schema",json_schema:{name:"j11_fixed_action",strict:true,schema:{

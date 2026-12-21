@@ -1,6 +1,6 @@
-import {MODEL} from '../../src/j11_fixed_turn.js';
+import {MODEL,RELEASE_EVIDENCE_BLOB} from '../../src/j11_fixed_turn.js';
 // Loopback-only, single J11 Service Binding call; never deploy this caller.
-// The only configurable payload is a fixed fictional task selector; the
+// The only configurable payload is a fixed typed task selector; the
 // private Worker owns all model prompts, credentials and provider I/O.
 const PATH='/j11-once';
 const TARGET='https://cc-shared-nvidia-inference.invalid/internal/diagnostics/nvidia-j11';
@@ -43,8 +43,9 @@ export function createJ11Caller(){
     if(used) return reply(409,{classification:'j11_replay_denied'});
     const selector=await readBoundedSelector(request);
     if(!selector) return reply(400,{classification:'j11_selector_rejected'});
-    if(!exactKeys(selector,'fixture_blob,task_id,observed_routes')||selector.fixture_blob!==FIXTURE||
-       !/^[A-G]$/.test(selector.task_id)||!Array.isArray(selector.observed_routes)||selector.observed_routes.length>3||
+    if(!exactKeys(selector,'fixture_blob,task_id,observed_routes')||!Array.isArray(selector.observed_routes)||
+       !((selector.fixture_blob===FIXTURE&&/^[A-G]$/.test(selector.task_id))||
+         (selector.fixture_blob===RELEASE_EVIDENCE_BLOB&&selector.task_id==='H'&&selector.observed_routes.join(',')==='release,assignment'))||selector.observed_routes.length>3||
        new Set(selector.observed_routes).size!==selector.observed_routes.length||
        !selector.observed_routes.every(x=>typeof x==='string'&&/^[a-z]{3,15}$/.test(x)))
       return reply(400,{classification:'j11_selector_rejected'});
@@ -59,7 +60,7 @@ export function createJ11Caller(){
     catch{return reply(503,{classification:'j11_service_transport_unknown'});}
     let d;
     try{d=await upstream.json();}catch{return reply(502,{classification:'j11_service_result_invalid'});}
-    if(!d||d.schema!=='commandcenter.nvidia.j11_candidate_turn.v1'||d.fixture_blob!==FIXTURE||
+    if(!d||d.schema!=='commandcenter.nvidia.j11_candidate_turn.v1'||d.fixture_blob!==selector.fixture_blob||
        d.task_id!==selector.task_id||JSON.stringify(d.observed_routes)!==JSON.stringify(selector.observed_routes)||
        d.private_input_used!==false||d.model_action_executed!==false||d.production_admitted!==false||
        d.provider_attempt_upper_bound!==1||!['candidate_unexecuted','format_or_boundary_rejected',
@@ -80,3 +81,4 @@ export function createJ11Caller(){
   }};
 }
 export default createJ11Caller();
+
