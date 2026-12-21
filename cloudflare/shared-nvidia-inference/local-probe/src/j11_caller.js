@@ -3,10 +3,38 @@ import {MODEL,RELEASE_EVIDENCE_BLOB} from '../../src/j11_fixed_turn.js';
 // The only configurable payload is a fixed typed task selector; the
 // private Worker owns all model prompts, credentials and provider I/O.
 const PATH='/j11-once';
+const READY='/j11-binding-ready';
 const TARGET='https://cc-shared-nvidia-inference.invalid/internal/diagnostics/nvidia-j11';
 const HEADERS={'Content-Type':'application/json','Cache-Control':'no-store'};
 const FIXTURE='a459d065e6188ea8b01ab1a5b2c721789587982d';
 function reply(status,body){return new Response(JSON.stringify(body),{status,headers:HEADERS});}
+const UPSTREAM_ERRORS=new Map([
+  [400,new Map([['j11_selector_rejected','j11_upstream_selector_rejected']])],
+  [404,new Map([['route_unavailable','j11_upstream_route_unavailable']])],
+  [502,new Map([['j11_untrusted_result','j11_upstream_result_rejected']])],
+  [503,new Map([['diagnostic_not_admitted','j11_upstream_diagnostic_not_admitted'],
+   ['binding_unavailable','j11_upstream_binding_unavailable'],['secret_unavailable','j11_upstream_secret_unavailable'],
+   ['j11_adapter_unavailable','j11_upstream_adapter_unavailable']])],
+]);
+function upstreamClass(status,d){
+  return d&&typeof d==='object'&&!Array.isArray(d)&&Object.keys(d).length===1
+    ? UPSTREAM_ERRORS.get(status)?.get(d.error) : undefined;
+}
+async function readPrivate(upstream){
+  if(upstream.headers.get('content-type')!=='application/json'||!upstream.body)throw Error('private reply type');
+  const reader=upstream.body.getReader(),chunks=[];let count=0;
+  try{
+    for(;;){
+      const {value,done}=await reader.read();if(done)break;
+      count+=value.length;
+      if(count>=4096){await reader.cancel();throw Error('private reply bound');}
+      chunks.push(value);
+    }
+  }finally{reader.releaseLock();}
+  const bytes=new Uint8Array(count);let off=0;
+  for(const chunk of chunks){bytes.set(chunk,off);off+=chunk.length;}
+  return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+}
 
 async function readBoundedSelector(request) {
   if (request.headers.get('content-type')!=='application/json') return null;
@@ -37,9 +65,21 @@ export function createJ11Caller(){
   let used=false;
   return {async fetch(request,env){
     const u=new URL(request.url);
-    if(request.method!=='POST'||u.pathname!==PATH||u.search ||
-       !['localhost','127.0.0.1','[::1]'].includes(u.hostname))
+    if(u.search||!['localhost','127.0.0.1','[::1]'].includes(u.hostname))
       return reply(404,{classification:'local_route_unavailable'});
+    if(request.method==='GET'&&u.pathname===READY){
+      if(typeof env?.NVIDIA_SERVICE?.fetch!=='function')return reply(503,{classification:'private_binding_unavailable'});
+      try{
+        // The exact deployed route must reject this literal before key access,
+        // pacing, or inference. Detect flag propagation, not provider health.
+        const probe=await env.NVIDIA_SERVICE.fetch(new Request(TARGET,{
+          method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}));
+        const d=await readPrivate(probe), tag=upstreamClass(probe.status,d);
+        if(tag==='j11_upstream_selector_rejected')return reply(200,{classification:'private_binding_ready_no_inference'});
+        return reply(503,{classification:tag??'j11_service_result_untrusted'});
+      }catch{return reply(503,{classification:'j11_service_transport_unknown'});}
+    }
+    if(request.method!=='POST'||u.pathname!==PATH)return reply(404,{classification:'local_route_unavailable'});
     if(used) return reply(409,{classification:'j11_replay_denied'});
     const selector=await readBoundedSelector(request);
     if(!selector) return reply(400,{classification:'j11_selector_rejected'});
@@ -59,7 +99,9 @@ export function createJ11Caller(){
       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(selector)}));}
     catch{return reply(503,{classification:'j11_service_transport_unknown'});}
     let d;
-    try{d=await upstream.json();}catch{return reply(502,{classification:'j11_service_result_invalid'});}
+    try{d=await readPrivate(upstream);}catch{return reply(502,{classification:'j11_service_result_invalid'});}
+    const failure=upstreamClass(upstream.status,d);
+    if(failure)return reply(upstream.status,{classification:failure});
     if(!d||d.schema!=='commandcenter.nvidia.j11_candidate_turn.v1'||d.fixture_blob!==selector.fixture_blob||
        d.task_id!==selector.task_id||JSON.stringify(d.observed_routes)!==JSON.stringify(selector.observed_routes)||
        d.private_input_used!==false||d.model_action_executed!==false||d.production_admitted!==false||
