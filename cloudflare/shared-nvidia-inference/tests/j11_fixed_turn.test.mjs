@@ -14,7 +14,7 @@ test("one fixed candidate inference call, no action execution",async()=>{
  let calls=0;
  const r=await runFixedJ11Turn({selector,providerFetch:async(url,opts)=>{
   calls++;const body=JSON.parse(opts.body);assert.equal(url,"https://integrate.api.nvidia.com/v1/chat/completions");assert.equal(opts.redirect,"manual");assert.equal(body.model,MODEL);assert.equal(body.max_tokens,512);
-  return {status:200,json:async()=>({choices:[{message:{content:'{"kind":"read","route":"application"}'}}],usage:{prompt_tokens:111,completion_tokens:12}})};
+  return {status:200,json:async()=>({choices:[{message:{content:'{"action":"R application"}'}}],usage:{prompt_tokens:111,completion_tokens:12}})};
  }});
  assert.equal(calls,1);assert.equal(r.status,"candidate_unexecuted");assert.equal(r.model_action_executed,false);assert.equal(r.action.route,"application");
 });
