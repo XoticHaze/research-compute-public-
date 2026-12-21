@@ -75,10 +75,24 @@ export function createDurableQuoteArtifactCaller({identity,store,authorize,now=(
   async function write(before,document){
     validate(document);
     const receipt=await store.compareAndSet(before?.blob_sha??null,clone(document));
+    if(receipt?.status==="conflict")throw Error("quote_context_compare_and_set_conflict");
     must(receipt?.status==="written"&&SHA.test(receipt.blob_sha??"")&&SHA.test(receipt.commit_sha??""));
     const checked=await read();
     must(checked?.blob_sha===receipt.blob_sha&&equal(checked.document,document));
     return checked;
+  }
+  async function writeTerminal(reservation,document){
+    try{return await write(reservation,document);}
+    catch(error){
+      // A confirmed compare-and-set conflict is not a lost acknowledgement.
+      if(error?.message==="quote_context_compare_and_set_conflict")throw error;
+      // Work was dispatched once. An authenticated, validated read is the only
+      // recovery here; an unresolved reservation never reaches this function.
+      let actual;
+      try{actual=await read();}catch{throw error;}
+      if(!actual||actual.blob_sha===reservation?.blob_sha||!equal(actual.document,document))throw error;
+      return actual;
+    }
   }
   async function admitted(operation,stage){
     return (await authorize({identity:clone(identity),operation,stage}))===true;
@@ -123,7 +137,7 @@ export function createDurableQuoteArtifactCaller({identity,store,authorize,now=(
     doc.turns[stage].result=result; doc.revision++;
     // A lost terminal ACK is recoverable by reading the already-written turn;
     // never reissue a write or inference from the same reservation.
-    await write(reservation,doc);
+    await writeTerminal(reservation,doc);
     return response(result.status,result.body);
   }};
   return {...createQuoteArtifactCaller(continuation),
