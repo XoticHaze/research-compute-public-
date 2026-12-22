@@ -1,4 +1,4 @@
-import {MODEL,RELEASE_EVIDENCE_BLOB} from '../../src/j11_fixed_turn.js';
+import {MODEL,RELEASE_EVIDENCE_BLOB,TECHNOLOGY_WATCH_BLOB} from '../../src/j11_fixed_turn.js';
 // Loopback-only, single J11 Service Binding call; never deploy this caller.
 // The only configurable payload is a fixed typed task selector; the
 // private Worker owns all model prompts, credentials and provider I/O.
@@ -45,7 +45,10 @@ export function createJ11Caller(){
     if(!selector) return reply(400,{classification:'j11_selector_rejected'});
     if(!exactKeys(selector,'fixture_blob,task_id,observed_routes')||!Array.isArray(selector.observed_routes)||
        !((selector.fixture_blob===FIXTURE&&/^[A-G]$/.test(selector.task_id))||
-         (selector.fixture_blob===RELEASE_EVIDENCE_BLOB&&selector.task_id==='H'&&selector.observed_routes.join(',')==='release,assignment'))||selector.observed_routes.length>3||
+         (selector.fixture_blob===RELEASE_EVIDENCE_BLOB&&selector.task_id==='H'&&selector.observed_routes.join(',')==='release,assignment')||
+         (selector.fixture_blob===TECHNOLOGY_WATCH_BLOB&&selector.task_id==='I'&&
+          ((env?.CC_NVIDIA_TECHNOLOGY_WATCH_PHASE==='turn-1'&&selector.observed_routes.join(',')==='latest')||
+           (env?.CC_NVIDIA_TECHNOLOGY_WATCH_PHASE==='turn-2'&&selector.observed_routes.join(',')==='latest,prior'))))||selector.observed_routes.length>3||
        new Set(selector.observed_routes).size!==selector.observed_routes.length||
        !selector.observed_routes.every(x=>typeof x==='string'&&/^[a-z]{3,15}$/.test(x)))
       return reply(400,{classification:'j11_selector_rejected'});
