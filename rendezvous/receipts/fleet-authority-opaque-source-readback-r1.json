@@ -1,8 +1,9 @@
 {
+  "active_version_fingerprint_sha256": "c1d0b46fdbc0abbc9d5ab883a2c4dd9c020786651525c7aecd829b266c1b6aec",
   "mutation_performed": false,
   "private_source_metadata_included": false,
   "readback_result": "current_marker_pass",
-  "run_id": "42344237606",
+  "run_id": "51041408056",
   "schema": "fleet_authority.opaque_source_readback_receipt.v1",
   "token_values_included": false
 }
