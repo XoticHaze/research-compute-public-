@@ -67,6 +67,7 @@ class OpaquePiCandidateTests(unittest.TestCase):
             };
             const token={MMIBKR_PRIVATE_SOURCE_TOKEN:'synthetic-only'};
             const mock=(doc,head=sha)=>async uri=>{
+              if(uri.includes('ghcr_release_campaign_current'))return{ok:false,status:404};
               if(uri.includes('/contents/'))return{ok:true,json:async()=>({
                 encoding:'base64',
                 content:Buffer.from(JSON.stringify(doc)).toString('base64')})};
@@ -95,11 +96,17 @@ class OpaquePiCandidateTests(unittest.TestCase):
             process.stdout.write('PI_OPAQUE_CANDIDATE_NEGATIVE_MATRIX=PASS');
         """)
         result = subprocess.run(
-            ["node", "--experimental-default-type=module", "--input-type=module", "-e", js],
+            ["node", "--input-type=module", "-e", js],
             text=True, capture_output=True, cwd=ROOT, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr[:1500])
         self.assertIn("PI_OPAQUE_CANDIDATE_NEGATIVE_MATRIX=PASS", result.stdout)
 
 
+    def test_gateway_role_contract_node(self):
+        result = subprocess.run(["node", "--test", "tests/test_pi_opaque_gateway_role_20261222.mjs"], cwd=ROOT, text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr[:1200])
+        self.assertIn("gateway same authorized resolver", result.stdout)
+
 if __name__ == "__main__":
     unittest.main()
+
