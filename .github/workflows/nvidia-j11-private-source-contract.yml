@@ -12,7 +12,7 @@ permissions:
   contents: read
 jobs:
   j11-offline:
-    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/nvidia-j11-evidence-hosted-proof-20261221')
+    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'release/nvidia-j11-evidence-hosted-proof-20261221' || github.head_ref == 'assistant/agent-fabric-technology-watch-context-20261222'))
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
