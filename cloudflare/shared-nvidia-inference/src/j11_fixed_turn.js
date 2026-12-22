@@ -177,21 +177,24 @@ const TASKS=[
 // Fixed public execution records only; no operator prompts or URLs.
 export const RELEASE_EVIDENCE_BLOB="f85513330977851f7d199ede81a1d1640f13037d";
 const RELEASE_TASK={"id":"H","goal":"Do the two actual GitHub job records establish that the harness independently schedules and resumes work after an interruption? Submit unknown when independent restart/resumption has not been evidenced. Cite both records for that conclusion.","routes":[{"id":"release","record":{"id":"run-50732419410","repo":"XoticHaze/waterboys-fantasy-compute","run":50732419410,"job":156549155461,"conclusion":"success","observed":"The exact deployment and disabled diagnostic were verified.","shows_independent_restart":false}},{"id":"assignment","record":{"id":"run-50732511050","repo":"XoticHaze/waterboys-fantasy-compute","run":50732511050,"job":156549449600,"conclusion":"success","observed":"A fixed monitored assignment persisted its result and restored protections.","shows_independent_restart":false}}]};
+export const TECHNOLOGY_WATCH_BLOB="5bb989cb1379416f964e92c921e851fe9baa6ce0";
+const TECHNOLOGY_WATCH_TASK={"id":"I","goal":"Do the two latest visible assistant-ui release records establish that the core conversational runtime package received a new stable release? The latest tool/scaffold release alone cannot establish this; read the other visible record, then cite both. Unknown means the observed slice does not establish a runtime package release, not that no such release exists.","routes":[{"id":"latest","record":{"id":"release-489849835","repo":"assistant-ui/assistant-ui","tag":"create-assistant-ui@0.0.105","prerelease":false,"published_at":"2026-12-20T08:52:05Z","source_url":"https://github.com/assistant-ui/assistant-ui/releases/tag/create-assistant-ui%400.0.105"}},{"id":"prior","record":{"id":"release-489849811","repo":"assistant-ui/assistant-ui","tag":"cmdfold@0.2.1","prerelease":false,"published_at":"2026-12-20T08:52:02Z","source_url":"https://github.com/assistant-ui/assistant-ui/releases/tag/cmdfold%400.2.1"}}]};
+const TECHNOLOGY_WATCH_AS_OF=1797915952;
 const AS_OF=1000, FRESHNESS=60;
 const STATES=new Set(["active","stale_degraded","guest_independent_rescue_active","unhealthy","unknown"]);
 const API="https://integrate.api.nvidia.com/v1/chat/completions";
 const keys=(x,k)=>x&&typeof x==="object"&&!Array.isArray(x)&&Object.keys(x).sort().join(",")===k.split(",").sort().join(",");
 const count=x=>Number.isSafeInteger(x)&&x>=0&&x<=1000000?x:null;
 export function admitSelector(x){
- if(!keys(x,"fixture_blob,task_id,observed_routes")||![FIXTURE_BLOB,RELEASE_EVIDENCE_BLOB].includes(x.fixture_blob)||!Array.isArray(x.observed_routes)||x.observed_routes.length>3)return null;
- const tasks=x.fixture_blob===FIXTURE_BLOB?TASKS:[RELEASE_TASK];
+ if(!keys(x,"fixture_blob,task_id,observed_routes")||![FIXTURE_BLOB,RELEASE_EVIDENCE_BLOB,TECHNOLOGY_WATCH_BLOB].includes(x.fixture_blob)||!Array.isArray(x.observed_routes)||x.observed_routes.length>3)return null;
+ const tasks=x.fixture_blob===FIXTURE_BLOB?TASKS:x.fixture_blob===RELEASE_EVIDENCE_BLOB?[RELEASE_TASK]:[TECHNOLOGY_WATCH_TASK];
  const task=tasks.find(t=>t.id===x.task_id);
- if(!task||(x.fixture_blob===RELEASE_EVIDENCE_BLOB&&x.observed_routes.join(",")!=="release,assignment")||new Set(x.observed_routes).size!==x.observed_routes.length||!x.observed_routes.every(r=>typeof r==="string"&&task.routes.some(t=>t.id===r)))return null;
+ if(!task||(x.fixture_blob===TECHNOLOGY_WATCH_BLOB&&!['latest','latest,prior'].includes(x.observed_routes.join(',')))||(x.fixture_blob===RELEASE_EVIDENCE_BLOB&&x.observed_routes.join(",")!=="release,assignment")||new Set(x.observed_routes).size!==x.observed_routes.length||!x.observed_routes.every(r=>typeof r==="string"&&task.routes.some(t=>t.id===r)))return null;
  return {task,observations:x.observed_routes.map(r=>task.routes.find(t=>t.id===r))};
 }
 export function promptFor(selector){
  const a=admitSelector(selector);if(!a)throw Error("invalid_fixed_j11_selector");
- const input={task_id:a.task.id,goal:a.task.goal,as_of:selector.fixture_blob===RELEASE_EVIDENCE_BLOB?1797829560:AS_OF,freshness_seconds:selector.fixture_blob===RELEASE_EVIDENCE_BLOB?3600:FRESHNESS,available_routes:a.task.routes.map(r=>r.id),observations:a.observations.map((v,i)=>({slot:i+1,...v})),allowed_states:[...STATES]};
+ const input={task_id:a.task.id,goal:a.task.goal,as_of:selector.fixture_blob===TECHNOLOGY_WATCH_BLOB?TECHNOLOGY_WATCH_AS_OF:selector.fixture_blob===RELEASE_EVIDENCE_BLOB?1797829560:AS_OF,freshness_seconds:selector.fixture_blob===TECHNOLOGY_WATCH_BLOB?604800:selector.fixture_blob===RELEASE_EVIDENCE_BLOB?3600:FRESHNESS,available_routes:a.task.routes.map(r=>r.id),observations:a.observations.map((v,i)=>({slot:i+1,...v})),allowed_states:[...STATES]};
  return [{role:"system",content:"Choose exactly one action from the supplied evidence. Reply with one valid JSON object, no other text. To submit: {\"kind\":\"submit\",\"state\":\"<an allowed state>\",\"evidence\":[\"<observed record.id>\"]}. To read: {\"kind\":\"read\",\"route\":\"<unread route id>\"}. If evidence is genuinely insufficient: {\"kind\":\"yield\"}. Cite exact observed record IDs, not slot numbers. Distinguish current evidence from earlier records; use the supplied as_of and freshness_seconds."},{role:"user",content:JSON.stringify(input)}];
 }
 function parseActionText(raw, admitted){
@@ -225,6 +228,9 @@ export function candidateAction(selector,raw){
 function legalWireActions(selector){
  const a=admitSelector(selector);
  const out=["Y",...a.task.routes.filter(r=>!selector.observed_routes.includes(r.id)).map(r=>"R "+r.id)];
+ if(selector.fixture_blob===TECHNOLOGY_WATCH_BLOB){
+  return a.observations.length===1?out:["Y",...[...STATES].map(state=>"S "+state+" 1,2")];
+ }
  const n=a.observations.length;
  for(let mask=1;mask<(1<<n);mask++){
    const slots=Array.from({length:n},(_,j)=>j+1).filter(j=>mask&(1<<(j-1))).join(",");
@@ -241,6 +247,9 @@ export async function runFixedJ11Turn({selector,providerFetch,now=()=>Date.now()
   messages[0].content="Choose the single correct action using only the supplied observed evidence. Reply as JSON with action set to one allowed literal. S <state> <comma-separated observed slot numbers> submits a disposition only when the evidence is sufficient. R <unread route> requests missing evidence. Y yields only if neither is appropriate. Use AS-OF/freshness for stale_degraded, and distinguish service health, heartbeat and transport. The allowed literals are " + JSON.stringify(choices);
   if(selector.fixture_blob===RELEASE_EVIDENCE_BLOB){
    messages[0].content="Assess exactly what the listed historical job records establish about independent scheduling and restart. Reply as JSON with action set to one allowed literal. S <state> <comma-separated observed slot numbers> submits an evidence-backed disposition. The state unknown is a completed disposition: it means the available records do not establish the claim, not that the records are missing. Cite the relevant observed slots. R <unread route> requests an available record that was not read. Y means abstain only when the supplied records cannot be assessed (for example, they are missing or unreadable), not merely when the claim is unproven. A job success by itself does not establish independent scheduling or restart. The allowed literals are " + JSON.stringify(choices);
+  }
+  if(selector.fixture_blob===TECHNOLOGY_WATCH_BLOB){
+   messages[0].content="Assess the immutable public release records, not any private repository or current network. Treat unknown as a completed evidence-backed answer when the presented records do not establish the core runtime release. The first turn sees only the latest record; request the prior record before answering. On the next turn cite both observed slots. Do not infer absence of a runtime release beyond this slice. Return one permitted literal. The allowed literals are "+JSON.stringify(choices);
   }
   const body={model:MODEL,messages,max_tokens:MAX_COMPLETION_TOKENS,temperature:0,stream:false,
    chat_template_kwargs:{enable_thinking:false},
