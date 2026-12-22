@@ -3,6 +3,6 @@
   "action": "read_deployed_script_marker_only",
   "contains_private_source_reference": false,
   "mutation_authorized": false,
-  "probe_sequence": 4,
-  "probe_type": "verify_current_deployed_marker_and_single_active_version_fingerprint"
+  "probe_sequence": 5,
+  "probe_type": "reconcile_observed_version_drift_with_exact_incumbent_module"
 }
