@@ -27,6 +27,8 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     outputs:
       active_version_fingerprint: ${{ steps.version.outputs.fingerprint }}
+      active_version_id: ${{ steps.version.outputs.version_id }}
+      exact_active_bundle_match: ${{ steps.version.outputs.bundle_match }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -96,6 +98,17 @@ jobs:
           print('FLEET_CLOUDFLARE_MUTATION=NONE')
           PY
 
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Build incumbent source without deploying
+        env:
+          CLOUDFLARE_API_TOKEN: ''
+          CLOUDFLARE_ACCOUNT_ID: ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4.135.0 deploy --dry-run --config wrangler.jsonc --outdir "$RUNNER_TEMP/fleet-incumbent"
       - name: Read exact existing Fleet deployment metadata only
         id: version
         continue-on-error: true
@@ -104,7 +117,8 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import os,json,re,urllib.request,urllib.error
-          from scripts.fleet_active_version_readback_v1 import active_version_fingerprint
+          from scripts.fleet_active_version_readback_v1 import active_version_fingerprint,active_version_id,exact_module_matches
+          from pathlib import Path
           token=os.environ.get('CLOUDFLARE_API_TOKEN','')
           account=os.environ.get('CLOUDFLARE_ACCOUNT_ID','')
           if not token or len(token)>512 or not re.fullmatch(r'[0-9a-f]{32}',account):
@@ -114,13 +128,28 @@ jobs:
               with urllib.request.urlopen(q,timeout=30) as response:
                   data=response.read(2*1024*1024+1)
                   if len(data)>2*1024*1024: raise ValueError('RESPONSE_BOUND')
-              fingerprint=active_version_fingerprint(json.loads(data))
+              doc=json.loads(data)
+              version=active_version_id(doc)
+              fingerprint=active_version_fingerprint(doc)
+              # Read installed module via the same exact Worker route. No raw bytes are emitted.
+              script_q=urllib.request.Request('https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/scripts/fleet-authority',headers={'Authorization':'Bearer '+token,'Accept':'*/*','User-Agent':'fleet-version-readback-v1'})
+              with urllib.request.urlopen(script_q,timeout=30) as response:
+                  installed=response.read(8*1024*1024+1)
+                  ctype=response.headers.get('Content-Type','')
+              local=Path(os.environ['RUNNER_TEMP'])/'fleet-incumbent'/'index.js'
+              bundle_match=(len(installed)<=8*1024*1024 and local.is_file() and exact_module_matches(installed,ctype,local.read_bytes()))
+              with urllib.request.urlopen(q,timeout=30) as response:
+                  after=response.read(2*1024*1024+1)
+              if len(after)>2*1024*1024 or active_version_id(json.loads(after))!=version:
+                  raise ValueError('ACTIVE_VERSION_CHANGED')
           except urllib.error.HTTPError as exc:
               raise SystemExit('FLEET_VERSION_READBACK=HTTP_'+str(exc.code if exc.code in {401,403,404,429,500,503} else 'OTHER')) from None
           except Exception:
               raise SystemExit('FLEET_VERSION_READBACK=UNVERIFIED') from None
           with open(os.environ['GITHUB_OUTPUT'],'a',encoding='utf-8') as f:
               f.write('fingerprint='+fingerprint+'\n')
+              f.write('version_id='+version+'\n')
+              f.write('bundle_match='+str(bundle_match).lower()+'\n')
           print('FLEET_VERSION_READBACK=SINGLE_ACTIVE_VERSION_VERIFIED')
           PY
 
@@ -137,6 +166,8 @@ jobs:
         env:
           SCOPED_READBACK_STATUS: ${{ needs.readback.result }}
           ACTIVE_VERSION_FINGERPRINT: ${{ needs.readback.outputs.active_version_fingerprint }}
+          ACTIVE_VERSION_ID: ${{ needs.readback.outputs.active_version_id }}
+          EXACT_ACTIVE_BUNDLE_MATCH: ${{ needs.readback.outputs.exact_active_bundle_match }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -150,6 +181,8 @@ jobs:
               'run_id':str(os.environ['GITHUB_RUN_ID']),
               'readback_result':'current_marker_pass' if status=='success' else 'not_proven',
               'active_version_fingerprint_sha256': (os.environ.get('ACTIVE_VERSION_FINGERPRINT') if re.fullmatch(r'[0-9a-f]{64}',os.environ.get('ACTIVE_VERSION_FINGERPRINT','')) else None),
+              'active_version_id': (os.environ.get('ACTIVE_VERSION_ID') if re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',os.environ.get('ACTIVE_VERSION_ID','')) else None),
+              'exact_active_bundle_match': os.environ.get('EXACT_ACTIVE_BUNDLE_MATCH')=='true',
               'mutation_performed':False,
               'token_values_included':False,
               'private_source_metadata_included':False,

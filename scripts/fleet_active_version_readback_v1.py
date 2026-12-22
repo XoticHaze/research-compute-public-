@@ -3,7 +3,7 @@ from datetime import datetime
 from hashlib import sha256
 from uuid import UUID
 
-def active_version_fingerprint(payload):
+def active_version_id(payload):
     if not isinstance(payload, dict) or payload.get("success") is not True:
         raise ValueError("PROVIDER_REJECTED")
     result = payload.get("result")
@@ -27,4 +27,23 @@ def active_version_fingerprint(payload):
     try: version=str(UUID(v[0]["version_id"]))
     except (ValueError,TypeError,AttributeError,KeyError):
         raise ValueError("VERSION_ID_INVALID") from None
-    return sha256(version.encode("ascii")).hexdigest()
+    return version
+
+def active_version_fingerprint(payload):
+    return sha256(active_version_id(payload).encode("ascii")).hexdigest()
+
+
+def exact_module_matches(payload, content_type, local_bytes):
+    from email import policy
+    from email.parser import BytesParser
+    if not isinstance(content_type,str) or "\r" in content_type or "\n" in content_type:
+        return False
+    if content_type.lower().startswith("multipart/"):
+        msg=BytesParser(policy=policy.default).parsebytes(
+            ("Content-Type: "+content_type+"\r\nMIME-Version: 1.0\r\n\r\n").encode("ascii")+payload)
+        modules=[p.get_payload(decode=True) for p in msg.iter_parts()
+                 if p.get_filename()=="index.js" or p.get_param("name",header="content-disposition")=="index.js"]
+        return len(modules)==1 and modules[0]==local_bytes
+    if content_type.split(";",1)[0].strip().lower() in {"application/javascript","text/javascript","application/ecmascript"}:
+        return payload==local_bytes
+    return False
