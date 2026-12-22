@@ -3,6 +3,6 @@
   "action": "read_deployed_script_marker_only",
   "contains_private_source_reference": false,
   "mutation_authorized": false,
-  "probe_sequence": 6,
-  "probe_type": "verify_newly_deployed_scope_role_resolver_exact_active_module"
+  "probe_sequence": 7,
+  "probe_type": "verify_exact_active_source_after_attestation_repair"
 }
