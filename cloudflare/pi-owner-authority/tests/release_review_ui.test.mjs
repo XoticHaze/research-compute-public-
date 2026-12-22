@@ -3,8 +3,12 @@ import fs from 'node:fs';
 import test from 'node:test';
 
 const source = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
-const code = source.split('const client=' + String.fromCharCode(96))[1]
+const template = source.split('const client=' + String.fromCharCode(96))[1]
   .split(String.fromCharCode(96) + ';\nconst noStore')[0];
+// Evaluate the static template exactly as the Worker does when sending it.
+// Testing the raw source double-counts template escapes (e.g. apostrophes).
+assert.ok(!template.includes('$' + '{'));
+const code = new Function('return ' + String.fromCharCode(96) + template + String.fromCharCode(96))();
 const proposal = {
   action: 'pi.release.apply', node_id: 'test-pi',
   source_repo: 'XoticHaze/CommandCenter', source_sha: 'a'.repeat(40),

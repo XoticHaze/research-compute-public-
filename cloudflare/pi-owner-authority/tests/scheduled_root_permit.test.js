@@ -151,7 +151,7 @@ test('dispatcher recovers only fresh exact reviewed successor of a terminal fail
       const raw=Buffer.from(body.content,'base64').toString('utf8');
       const sha=(path===grantPath?'c':'d').repeat(40);
       files.set(path,file(raw,sha));writes.push(path);
-      return {ok:true,status:200,json:async()=>({content:{sha}})};
+      return {ok:true,status:200,json:async()=>({content:{sha},commit:{sha:'f'.repeat(40)}})};
     }
     return {ok:true,status:200,json:async()=>files.get(path)};
   };

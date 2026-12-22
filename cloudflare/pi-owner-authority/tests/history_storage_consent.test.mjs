@@ -324,9 +324,9 @@ async function withStorageMailbox(exercise) {
       const raw=Buffer.from(body.content,'base64').toString('utf8');
       const next={sha:blob(raw),raw};
       files.set(path,next);
-      return new Response(JSON.stringify({content:{sha:next.sha}}),{status:200});
+      return new Response(JSON.stringify({content:{sha:next.sha},commit:{sha:'f'.repeat(40)}}),{status:200});
     }
-    assert.equal(u.searchParams.get('ref'),'pi-node-inbox');
+    assert.ok(['pi-node-inbox','f'.repeat(40)].includes(u.searchParams.get('ref')));
     return old ? new Response(JSON.stringify({
       sha:old.sha,encoding:'base64',content:Buffer.from(old.raw).toString('base64'),
     }),{status:200}) : new Response('',{status:404});

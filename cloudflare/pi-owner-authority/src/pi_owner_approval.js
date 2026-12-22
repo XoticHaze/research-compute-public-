@@ -530,12 +530,13 @@ export class PiOwnerApprovalState {
     }
   }
 }
-async function githubFile(token, path) {
+async function githubFile(token, path, ref = QUEUE_REF) {
   const url = 'https://api.github.com/repos/' + QUEUE_REPO + '/contents/' + path
-    + '?ref=' + encodeURIComponent(QUEUE_REF);
+    + '?ref=' + encodeURIComponent(ref);
   const response = await fetch(url, {
     headers: {'authorization':'Bearer ' + token, 'accept':'application/vnd.github+json',
-      'x-github-api-version':'2022-11-28','user-agent':'commandcenter-pi-owner-authority-v1'}, redirect:'manual',
+      'x-github-api-version':'2022-11-28','user-agent':'commandcenter-pi-owner-authority-v1',
+      'cache-control':'no-cache, no-store, max-age=0'}, redirect:'manual',
   });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error('pi_owner_private_queue_read_unavailable');
@@ -568,12 +569,27 @@ async function githubPut(token, path, doc, old) {
   });
   if (!response.ok) throw new Error('pi_owner_private_queue_write_failed');
   const result = await response.json();
-  if (!SHA40.test(result?.content?.sha || '')) throw new Error('pi_owner_private_queue_write_unverified');
-  const observed = await githubFile(token, path);
-  if (observed?.sha !== result.content.sha || observed.text !== canonicalPiJson(doc)) {
-    throw new Error('pi_owner_private_queue_readback_mismatch');
+  if (!SHA40.test(result?.content?.sha || '') || !SHA40.test(result?.commit?.sha || '')) {
+    throw new Error('pi_owner_private_queue_write_unverified');
   }
-  return observed.sha;
+  const expected = {sha:result.content.sha, text:canonicalPiJson(doc)};
+  const exact = observed => observed?.sha === expected.sha && observed.text === expected.text;
+  // Verify the bytes from the immutable commit returned by this single PUT.
+  // Never treat a stale moving-branch response as a failed write to replay.
+  if (!exact(await githubFile(token, path, result.commit.sha))) {
+    throw new Error('pi_owner_private_queue_immutable_readback_mismatch');
+  }
+  // The executable second write still requires exact current branch visibility.
+  // Only the known old snapshot (including prior absence) is retryable.
+  // Any third value is a concurrent conflict, not a stale read to ignore.
+  for (const delay of [0, 100, 300, 600]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    const observed = await githubFile(token, path);
+    if (exact(observed)) return expected.sha;
+    const unchanged = old ? observed?.sha === old.sha && observed.text === old.text : observed === null;
+    if (!unchanged) throw new Error('pi_owner_private_queue_readback_conflict');
+  }
+  throw new Error('pi_owner_private_queue_readback_mismatch');
 }
 export async function publishPiOwnerGrant(env, kind, approval, request, signedGrant) {
   const token = String(env.PI_OWNER_QUEUE_GITHUB_TOKEN || '');
@@ -607,6 +623,7 @@ export async function publishPiOwnerGrant(env, kind, approval, request, signedGr
   const grantBlob = oldGrantExact ? grantOld.sha
     : await githubPut(token, grantPath, signedGrant, grantOld);
   // Approval first; the Pi never sees a mutating request without its exact grant.
+  if (!oldRequestExact && !(Date.parse(request.expires_at) > Date.now())) throw new Error('pi_owner_request_not_fresh');
   const requestBlob = oldRequestExact ? requestOld.sha
     : await githubPut(token, REQUEST_PATH, request, requestOld);
   return {schema:'commandcenter.pi.owner_grant_dispatched.v1',
@@ -700,6 +717,7 @@ export async function publishPiRootReleaseGrant(env, request, signedGrant, requi
   }
   const grantSha=oldGrantExact?priorGrant.sha
     :await githubPut(token,grantPath,signedGrant,priorGrant);
+  if (!oldRequestExact && !(Date.parse(request.expires_at) > Date.now())) throw new Error('pi_owner_cloud_root_release_not_fresh');
   const requestSha=oldRequestExact?priorReq.sha
     :await githubPut(token,requestPath,request,priorReq);
   return {schema:'commandcenter.pi.root_device_grant_dispatched.v1',
@@ -774,6 +792,7 @@ export async function publishPiStorageConsentGrant(env, request, signedGrant) {
   }
   const grantBlob = oldGrantExact ? priorGrant.sha
     : await githubPut(token, STORAGE_GRANT, signedGrant, priorGrant);
+  if (!oldReqExact && !(Date.parse(request.expires_at) > Date.now())) throw new Error('pi_owner_history_storage_expired_or_overlong');
   const requestBlob = oldReqExact ? priorRequest.sha
     : await githubPut(token, STORAGE_REQUEST, request, priorRequest);
   return {
