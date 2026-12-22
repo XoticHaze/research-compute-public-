@@ -765,9 +765,17 @@ export async function handleSourceExchange(request, env) {
     try {
       const approved = await resolvePiImageCandidate(env);
       return new Response(JSON.stringify({
-        schema: 'mmibkr.pi_ghcr_opaque_candidate.v1',
-        source_sha: approved.source_sha,
-        native_brokerless_suites: approved.native_brokerless_suites,
+        ...(approved.role === 'GATEWAY'
+          ? { schema: 'mmibkr.pi_ghcr_opaque_candidate.v2',
+              role: approved.role, profile: approved.profile,
+              source_sha: approved.source_sha, target_registry: approved.target_registry,
+              package_id: approved.package_id, parent_image: approved.parent_image,
+              controller_git_blob: approved.controller_git_blob,
+              controller_sha256: approved.controller_sha256,
+              context_sha256: approved.context_sha256, campaign_id: approved.campaign_id }
+          : { schema: 'mmibkr.pi_ghcr_opaque_candidate.v1',
+              source_sha: approved.source_sha,
+              native_brokerless_suites: approved.native_brokerless_suites }),
         publication_only: true,
         broker_authorized: false,
       }), {
