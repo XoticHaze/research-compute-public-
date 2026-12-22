@@ -884,6 +884,14 @@ export async function handleSourceExchange(request, env) {
   return stub.fetch(new Request(internalUrl, init));
 }
 
+// The same privately admitted candidate must survive both source-grant and
+// attestation. Never use a historical allowlist to accept an opaque publisher.
+function opaquePiCandidateBinding(candidate) {
+  return JSON.stringify([candidate.source_sha, candidate.role || 'BOT',
+    candidate.campaign_id || '', candidate.target_registry, candidate.package_id || null,
+    candidate.profile || '', candidate.context_sha256 || '']);
+}
+
 export class SourceExchange {
   constructor(ctx, env) {
     this.ctx = ctx;
@@ -1262,6 +1270,8 @@ export class SourceExchange {
       // This second gate is enforced inside the Durable Object. It must
       // independently pin the new publisher to the same private candidate.
       let opaqueApprovedExactSource = false;
+      let opaqueCandidateBinding = null;
+      const isOpaquePublisher = matchesIdentity(runtimeIdentity, PI_GHCR_OPAQUE_PUBLISH_IDENTITY);
       if (
         matchesIdentity(runtimeIdentity, PI_GHCR_OPAQUE_PUBLISH_IDENTITY)
         && runtimeIdentity.event_name === 'push'
@@ -1269,6 +1279,7 @@ export class SourceExchange {
         try {
           const candidate = await resolvePiImageCandidate(this.env);
           opaqueApprovedExactSource = candidate.source_sha === sourceSha;
+          if (opaqueApprovedExactSource) opaqueCandidateBinding = opaquePiCandidateBinding(candidate);
         } catch {
           opaqueApprovedExactSource = false;
         }
@@ -1276,8 +1287,7 @@ export class SourceExchange {
       if (
         body?.schema !== FLEET_PRIVATE_SOURCE_STREAM_SCHEMA
         || !/^\d{4,24}$/.test(runId)
-        || !(isPrivateSourceStreamApproved(sourceSha, runtimeIdentity)
-             || opaqueApprovedExactSource)
+        || (isOpaquePublisher ? !opaqueApprovedExactSource : !isPrivateSourceStreamApproved(sourceSha, runtimeIdentity))
         || !/^[0-9a-f-]{36}$/.test(streamId)
         || !Number.isInteger(expectedArchiveBytes)
         || expectedArchiveBytes < 0
@@ -1291,6 +1301,7 @@ export class SourceExchange {
         stream_id: streamId,
         expected_archive_bytes: expectedArchiveBytes,
         runtime_identity: runtimeIdentity,
+        ...(opaqueCandidateBinding ? {opaque_candidate_binding: opaqueCandidateBinding} : {}),
         created_at_ms: Date.now(),
       });
       return json({
@@ -1318,13 +1329,29 @@ export class SourceExchange {
       const archiveSha = String(body?.archive_sha256 || '').toLowerCase();
       const archiveBytes = Number(body?.archive_bytes || 0);
       const grant = await this.ctx.storage.get(`streamgrant:${runId}`);
+      const currentIdentity = this._producerIdentity(request);
+      let opaqueAttestationApproved = false;
+      const opaqueGrant = matchesIdentity(grant?.runtime_identity, PI_GHCR_OPAQUE_PUBLISH_IDENTITY);
+      if (opaqueGrant
+          && matchesIdentity(currentIdentity, PI_GHCR_OPAQUE_PUBLISH_IDENTITY)
+          && currentIdentity.event_name === 'push'
+          && grant.runtime_identity.event_name === 'push'
+          && currentIdentity.run_id === grant.runtime_identity.run_id
+          && currentIdentity.run_attempt === grant.runtime_identity.run_attempt
+          && grant.opaque_candidate_binding) {
+        try {
+          const candidate = await resolvePiImageCandidate(this.env);
+          opaqueAttestationApproved = candidate.source_sha === sourceSha
+            && opaquePiCandidateBinding(candidate) === grant.opaque_candidate_binding;
+        } catch { opaqueAttestationApproved = false; }
+      }
       if (
         body?.schema !== FLEET_PRIVATE_SOURCE_ATTEST_SCHEMA
         || !grant
         || Date.now() - Number(grant.created_at_ms || 0) > PRIVATE_SOURCE_STREAM_GRANT_TTL_MS
         || grant.source_sha !== sourceSha
         || grant.stream_id !== streamId
-        || !isPrivateSourceStreamApproved(sourceSha, grant.runtime_identity)
+        || (opaqueGrant ? !opaqueAttestationApproved : !isPrivateSourceStreamApproved(sourceSha, grant.runtime_identity))
         || !/^[0-9a-f]{64}$/.test(archiveSha)
         || !Number.isInteger(archiveBytes)
         || archiveBytes <= 0
