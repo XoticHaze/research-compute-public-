@@ -214,7 +214,7 @@ const ARCHIVE_SCOPE = 'PRE_DECEMBER_27ABC_HISTORY_CIPHERTEXT_ONLY';
 const ARCHIVE_REQUEST = 'pi-node/history-archive-enrollment.json';
 const ARCHIVE_GRANT = 'pi-node/history-archive-signed-approval.json';
 const ARCHIVE_BASE = ['schema','node_id','request_id','action','expected_release','scope','policy_source_sha256','created_at','expires_at'];
-const ARCHIVE_ENROLL = [...ARCHIVE_BASE,'source_repo','stage_branch','initial_stage_head','head_repo','head_branch','head_path','initial_recipient_head_revision','recipient_public_b64','ack_public_b64','cutoff'];
+const ARCHIVE_ENROLL = [...ARCHIVE_BASE,'source_repo','stage_branch','initial_stage_head','head_repo','head_branch','head_path','initial_recipient_head_revision','source_attestation_public_sha256','recipient_public_b64','ack_public_b64','cutoff'];
 export async function unsignedHistoryArchiveGrant(request) {
   return {schema:'commandcenter.pi.history_archive.enrollment_grant.v1',
     request_sha256:await shaHex(te.encode(canonicalPiJson(request))),request_id:request.request_id,action:request.action,expires_at:request.expires_at};
@@ -235,7 +235,7 @@ export async function validatePiHistoryArchiveEnrollment(approval,request,now=Da
   if(enroll){
     if(request.source_repo!==QUEUE_REPO||request.stage_branch!=='pi-node-history-stage'||!SHA40.test(request.initial_stage_head)
       ||request.head_repo!=='XoticHaze/CommandCenter'||request.head_branch!=='pi-history-archive-head'
-      ||request.head_path!=='head.json'||!SHA40.test(request.initial_recipient_head_revision)||request.cutoff!=='20261201T000000Z')
+      ||request.head_path!=='head.json'||!SHA40.test(request.initial_recipient_head_revision)||!SHA64.test(request.source_attestation_public_sha256)||request.cutoff!=='20261201T000000Z')
       throw Error('pi_owner_archive_fixed_destination_mismatch');
     for(const key of [request.recipient_public_b64,request.ack_public_b64]){
       if(typeof key!=='string'||!/^[A-Za-z0-9+/]{43}=$/.test(key)||unb64(key).length!==32||b64(unb64(key))!==key||unb64(key).every(x=>x===0))
@@ -859,8 +859,18 @@ export async function publishPiHistoryArchiveGrant(env,request,signedGrant) {
   const oldReqExact=priorRequest?.text===canonicalPiJson(request),oldGrantExact=priorGrant?.text===canonicalPiJson(signedGrant);
   // Prior exact terminal or expired dispatch only; never mix a new request
   // with an old signature. Revoke remains separately owner-reviewed.
-  if((!oldReqExact&&!queueSlotFree(priorRequest,request.request_id,Date.now()))
-     ||(!oldGrantExact&&!queueSlotFree(priorGrant,request.request_id,Date.now()))
+  let priorTerminal=false;
+  if(priorRequest&&priorGrant&&!oldReqExact&&!oldGrantExact){
+    try{
+      const oldReq=JSON.parse(priorRequest.text),oldGrant=JSON.parse(priorGrant.text);
+      if(oldReq.request_id===oldGrant.request_id&&oldReq.request_id!==request.request_id){
+        const observed=await readPiHistoryArchiveReceipt(env,oldReq.request_id);
+        priorTerminal=observed.root_receipt_verified===true&&observed.request_id===oldReq.request_id&&observed.action===oldReq.action&&observed.expected_release===oldReq.expected_release&&observed.request_sha256===await shaHex(te.encode(canonicalPiJson(oldReq)))&&observed.grant_sha256===await shaHex(te.encode(canonicalPiJson(oldGrant)))&&['passed','failed','indeterminate'].includes(observed.status);
+      }
+    }catch{}
+  }
+  if((!oldReqExact&&!priorTerminal&&!queueSlotFree(priorRequest,request.request_id,Date.now()))
+     ||(!oldGrantExact&&!priorTerminal&&!queueSlotFree(priorGrant,request.request_id,Date.now()))
      ||(oldReqExact&&!oldGrantExact))throw Error('pi_owner_archive_queue_occupied_or_replay');
   const grantBlob=oldGrantExact?priorGrant.sha:await githubPut(token,ARCHIVE_GRANT,signedGrant,priorGrant);
   if(!oldReqExact&&!(Date.parse(request.expires_at)>Date.now()))throw Error('pi_owner_archive_not_fresh');
@@ -868,6 +878,27 @@ export async function publishPiHistoryArchiveGrant(env,request,signedGrant) {
   return {schema:'commandcenter.pi.history_archive.dispatch.v1',action:request.action,
     request_id:request.request_id,branch:QUEUE_REF,signed_grant_blob_sha:grantBlob,
     request_blob_sha:requestBlob,root_policy_verified:false,deletion_authorized:false,broker_mutation_attempted:false};
+}
+
+export async function readPiHistoryArchiveReceipt(env,requestId){
+  if(typeof requestId!=='string'||!REQ.test(requestId))throw Error('pi_owner_archive_receipt_id_invalid');
+  const token=String(env.PI_OWNER_QUEUE_GITHUB_TOKEN||'');
+  if(token.length<20)throw Error('pi_owner_queue_credential_missing');
+  const url='https://api.github.com/repos/'+QUEUE_REPO+'/contents/pi-node/history-archive-results/'+requestId+'.json?ref=pi-node-outbox';
+  const response=await fetch(url,{redirect:'manual',headers:{authorization:'Bearer '+token,accept:'application/vnd.github+json','x-github-api-version':'2022-11-28','user-agent':'commandcenter-pi-owner-authority-v1'}});
+  if(response.status===404)return {schema:'commandcenter.pi.history_archive.receipt_projection.v1',request_id:requestId,status:'PENDING',root_receipt_verified:false};
+  if(!response.ok)throw Error('pi_owner_archive_receipt_http_'+response.status);
+  const file=await response.json();
+  if(!SHA40.test(file?.sha||'')||file.encoding!=='base64'||typeof file.content!=='string'||!Number.isInteger(file.size)||file.size<1||file.size>8192)throw Error('pi_owner_archive_receipt_shape');
+  const r=JSON.parse(new TextDecoder().decode(unb64(file.content.replace(/\s/g,''))));
+  if(r?.schema!=='commandcenter.pi.history_archive.enrollment_result.v1'||r.node_id!=='cc-pi4'||r.request_id!==requestId
+    ||!['pi.storage.archive_egress.enroll','pi.storage.archive_egress.revoke'].includes(r.action)
+    ||!/^r[0-9a-f]{12}$/.test(r.expected_release)||r.scope!==ARCHIVE_SCOPE||!SHA64.test(r.policy_source_sha256)
+    ||!SHA64.test(r.request_sha256)||!SHA64.test(r.grant_sha256)||!REQ.test(r.enrollment_id||'')
+    ||!['passed','failed','indeterminate'].includes(r.status)||r.replay_allowed!==false||r.deletion_authorized!==false||r.broker_mutation_attempted!==false
+    ||(r.status==='passed'&&(r.root_policy_verified!==true||r.mode!==(r.action.endsWith('.revoke')?'REVOKED':'UNTIL_REVOKED_OR_POLICY_DRIFT'))))
+    throw Error('pi_owner_archive_receipt_identity_mismatch');
+  return {schema:'commandcenter.pi.history_archive.receipt_projection.v1',request_id:requestId,action:r.action,expected_release:r.expected_release,status:r.status,mode:r.mode,request_sha256:r.request_sha256,grant_sha256:r.grant_sha256,root_receipt_verified:true,deletion_authorized:false};
 }
 
 export async function readPiStorageConsentReceipt(env, requestId) {

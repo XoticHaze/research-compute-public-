@@ -9,7 +9,7 @@ import {
   validatePiCloudRootReleaseApproval,
   validatePiCloudBotRejoinApproval,
   validatePiHistoryStorageConsent,
-  validatePiHistoryArchiveEnrollment, unsignedHistoryArchiveGrant, publishPiHistoryArchiveGrant,
+  validatePiHistoryArchiveEnrollment, unsignedHistoryArchiveGrant, publishPiHistoryArchiveGrant, readPiHistoryArchiveReceipt,
   publishPiStorageConsentGrant,
   readPiStorageConsentReceipt,
   publishPiOwnerGrant,
@@ -313,6 +313,16 @@ I approve only this exact existing bot restart, not Gateway restart or trading a
 <label>Storage request ID</label><input id="storage-rid">
 <button id="storage-receipt">Check root consent receipt</button>
 <pre id="storage-result" role="status" aria-live="polite"></pre></section>
+<section><h2>Pi encrypted history archive authorization</h2>
+<p>Only the fixed private GitHub stage and recipient head, pre-December 27A/B/C history, the exact reviewed policy source, verified Pi source attestation and separately bound recipient public keys. Enrollment permits bounded encrypted archive publication until revoked or reviewed policy drift; it does NOT authorize deletion or trading. The fresh expiry limits dispatch only.</p>
+<button id="load-archive">Load non-executing archive proposal</button>
+<label>Exact fresh typed request</label><textarea id="archive-request" spellcheck="false"></textarea>
+<p><label><input id="archive-approved" type="checkbox" style="width:auto"> I approve the exact archive-only enrollment or revocation, private destination, recipient keys, scope, and reviewed policy source.</label></p>
+<p id="archive-freshness">Load the exact request to see its expiry.</p>
+<button id="approve-archive" disabled>Sign and dispatch exact archive authorization</button>
+<label>Archive request ID</label><input id="archive-rid">
+<button id="archive-receipt">Check native archive authorization receipt</button>
+<pre id="archive-result" role="status" aria-live="polite"></pre></section>
 <script src="/owner.js" defer></script></body></html>`;
 const client=`const $=x=>document.getElementById(x);
 async function api(path,doc){
@@ -463,7 +473,11 @@ const refreshReview=[
  bindReview({operation:'history storage consent',input:'storage-request',checkbox:'storage-approved',submit:'approve-storage',load:'load-storage',
   output:'storage-result',freshness:'storage-freshness',receiptId:'storage-rid',receiptButton:'storage-receipt',
   receiptLabel:'Check native history storage consent receipt',receipt:'storage-receipt',proposal:'storage-proposal',approve:'approve-storage',
-  confirm:'approve_exact_storage_consent',stale:'pi_owner_history_storage_expired_or_overlong'})
+  confirm:'approve_exact_storage_consent',stale:'pi_owner_history_storage_expired_or_overlong'}),
+ bindReview({operation:'encrypted history archive',input:'archive-request',checkbox:'archive-approved',submit:'approve-archive',load:'load-archive',
+  output:'archive-result',freshness:'archive-freshness',receiptId:'archive-rid',receiptButton:'archive-receipt',
+  receiptLabel:'Check native archive authorization receipt',receipt:'archive-receipt',proposal:'archive-proposal',approve:'approve-archive',
+  confirm:'approve_exact_archive_egress',stale:'pi_owner_archive_not_fresh'})
 ];
 if(typeof window!=='undefined')window.setInterval(()=>refreshReview.forEach(sync=>sync()),1000);
 refresh();`;
@@ -517,6 +531,8 @@ export default {
         return response(await readPendingBotRejoin(env));
       if (request.method==='GET' && url.pathname==='/api/archive-proposal')
         return response(await readPendingHistoryArchive(env));
+      if (request.method==='GET' && url.pathname==='/api/archive-receipt')
+        return response(await readPiHistoryArchiveReceipt(env,url.searchParams.get('request_id')));
       if (request.method==='GET' && url.pathname==='/api/storage-proposal')
         return response(await readPendingHistoryStorage(env));
       if (request.method==='GET' && url.pathname==='/api/storage-receipt')
