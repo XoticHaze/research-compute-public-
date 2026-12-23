@@ -9,6 +9,7 @@ import {
   validatePiCloudRootReleaseApproval,
   validatePiCloudBotRejoinApproval,
   validatePiHistoryStorageConsent,
+  validatePiHistoryArchiveEnrollment, unsignedHistoryArchiveGrant, publishPiHistoryArchiveGrant,
   publishPiStorageConsentGrant,
   readPiStorageConsentReceipt,
   publishPiOwnerGrant,
@@ -173,6 +174,21 @@ async function readPendingHistoryStorage(env) {
   return {schema:'commandcenter.pi.history_storage_proposal.v1',
     request,review_only:true,cloudflare_signature_issued:false,
     root_consent_installed:false};
+}
+
+async function readPendingHistoryArchive(env) {
+  const token=String(env.PI_OWNER_QUEUE_GITHUB_TOKEN||'');
+  if(token.length<20)throw Error('pi_owner_queue_credential_missing');
+  const remote=await fetch('https://api.github.com/repos/XoticHaze/CommandCenter-gate-control/contents/pi-node/history-archive-proposal.json?ref=pi-node-inbox',
+    {headers:{authorization:'Bearer '+token,accept:'application/vnd.github+json',
+       'x-github-api-version':'2022-11-28','user-agent':'commandcenter-pi-owner-authority-v1'},redirect:'manual'});
+  if(!remote.ok)throw Error('pi_owner_archive_proposal_http_'+remote.status);
+  const file=await remote.json();
+  if(!/^[a-f0-9]{40}$/.test(String(file?.sha||''))||file.encoding!=='base64'||!Number.isInteger(file.size)||file.size<1||file.size>4096||typeof file.content!=='string')throw Error('pi_owner_archive_proposal_invalid');
+  const raw=atob(file.content.replace(/\s/g,''));
+  if(raw.length>4096)throw Error('pi_owner_archive_proposal_oversize');
+  const request=JSON.parse(raw);await validatePiHistoryArchiveEnrollment(await unsignedHistoryArchiveGrant(request),request);
+  return {schema:'commandcenter.pi.history_archive.proposal.v1',request,review_only:true,cloudflare_signature_issued:false,root_policy_installed:false,deletion_authorized:false};
 }
 
 async function readPendingBotRejoin(env) {
@@ -499,6 +515,8 @@ export default {
         return response(await readPendingCCRootRelease(env));
       if (request.method==='GET' && url.pathname==='/api/rejoin-proposal')
         return response(await readPendingBotRejoin(env));
+      if (request.method==='GET' && url.pathname==='/api/archive-proposal')
+        return response(await readPendingHistoryArchive(env));
       if (request.method==='GET' && url.pathname==='/api/storage-proposal')
         return response(await readPendingHistoryStorage(env));
       if (request.method==='GET' && url.pathname==='/api/storage-receipt')
@@ -536,6 +554,18 @@ export default {
             || input.confirm_independently_enrolled_on_pi!==true)
           throw Error('independent_root_enrollment_required');
         return response(await doRequest(env,'POST','/enroll',{...input,operator:identity}),201);
+      }
+      if (url.pathname==='/api/approve-archive') {
+        strict(input,['request','approve_exact_archive_egress']);
+        if(!flag(env.PI_OWNER_HISTORY_ARCHIVE_ENABLED)||!flag(env.PI_OWNER_SIGNER_ENABLED)||input.approve_exact_archive_egress!==true)
+          throw Error('cloudflare_history_archive_not_admitted');
+        const staged=await readPendingHistoryArchive(env);
+        if(canonicalPiJson(staged.request)!==canonicalPiJson(input.request))throw Error('pi_owner_archive_proposal_mismatch');
+        const approval=await unsignedHistoryArchiveGrant(input.request);
+        await validatePiHistoryArchiveEnrollment(approval,input.request);
+        const issued=await doRequest(env,'POST','/sign',{kind:'history_archive',request:input.request,approval,approve_exact_archive_egress:true,operator:identity});
+        const dispatched=await publishPiHistoryArchiveGrant(env,input.request,issued.signed_grant);
+        return response({...dispatched,cloudflare_signature_issued:true,root_execution_verified:false},202);
       }
       if (url.pathname==='/api/approve-storage') {
         strict(input,['request','approve_exact_storage_consent']);
