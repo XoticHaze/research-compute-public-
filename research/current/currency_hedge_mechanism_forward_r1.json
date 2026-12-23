@@ -50,9 +50,9 @@
       "ref": "fe674e9b9cff72e9cf758c8bc6548124c6f8cf53"
     }
   },
-  "generated_at": "2026-12-22T04:17:59.604093+00:00",
+  "generated_at": "2026-12-23T03:40:12.471172+00:00",
   "latest_common_market_date": "2026-12-21",
-  "market_data_asof": "2026-12-21",
+  "market_data_asof": "2026-12-22",
   "market_sessions_observed_including_entry": 70,
   "program_id": "DEVELOPED_EXUS_CURRENCY_HEDGE",
   "regime_context": {
@@ -92,7 +92,7 @@
     }
   },
   "source": {
-    "panel_sha256": "bdc0b7845d0ac1fe7b2e7c722879c466878fa70cf6b84f4e057eb769ac962ed8",
+    "panel_sha256": "8201d72dacb9e407ea48cabcb17a32c16dc2e327c3ae75c8b3dda72886e52b4d",
     "provider": "Yahoo Finance via yfinance; research-only public data",
     "symbols": [
       "HEFA",
