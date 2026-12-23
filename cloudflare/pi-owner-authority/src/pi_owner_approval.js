@@ -246,6 +246,36 @@ export async function validatePiHistoryArchiveEnrollment(approval,request,now=Da
   return {request_id:request.request_id,approval_hash:await shaHex(te.encode(canonicalPiJson(approval)))};
 }
 
+// Retention contract is deliberately not registered with the live DO sign
+// switch or HTTP dispatch until native retention and actual custody are admitted.
+const RETENTION_SCOPE='PRE_DECEMBER_27ABC_ARCHIVED_PACKETS_ONLY';
+const RETENTION_BASE=['schema','node_id','request_id','action','expected_release','scope','retention_source_sha256','created_at','expires_at'];
+const RETENTION_ENROLL=[...RETENTION_BASE,'archive_enrollment_id','archive_source_sha256','recipient_key_id','ack_key_id','consumer_audit_source_sha256','cutoff'];
+export async function unsignedHistoryRetentionGrant(request){
+  return {schema:'commandcenter.pi.history_retention.enrollment_grant.v1',
+    request_sha256:await shaHex(te.encode(canonicalPiJson(request))),request_id:request.request_id,
+    action:request.action,expires_at:request.expires_at};
+}
+export async function validatePiHistoryRetentionEnrollment(approval,request,now=Date.now()){
+  const enroll=request?.action==='pi.storage.retention.enroll';
+  strictFields(request,enroll?RETENTION_ENROLL:[...RETENTION_BASE,'retention_enrollment_id']);
+  strictFields(approval,['schema','request_sha256','request_id','action','expires_at']);
+  if(request.schema!=='commandcenter.pi.history_retention.enrollment.v1'||request.node_id!=='cc-pi4'||
+     (!enroll&&request.action!=='pi.storage.retention.revoke')||!REQ.test(request.request_id)||
+     !/^r[0-9a-f]{12}$/.test(request.expected_release)||request.scope!==RETENTION_SCOPE||
+     !SHA64.test(request.retention_source_sha256)||approval.schema!=='commandcenter.pi.history_retention.enrollment_grant.v1'||
+     approval.request_id!==request.request_id||approval.action!==request.action||approval.expires_at!==request.expires_at||
+     approval.request_sha256!==await shaHex(te.encode(canonicalPiJson(request))))throw Error('pi_owner_retention_scope_mismatch');
+  const created=time(request.created_at),expires=time(request.expires_at);
+  if(created>now+120000||created>=expires||expires<=now||expires-created>900000)throw Error('pi_owner_retention_not_fresh');
+  if(enroll){
+    if(!REQ.test(request.archive_enrollment_id)||request.cutoff!=='20261201T000000Z'||
+       ![request.archive_source_sha256,request.recipient_key_id,request.ack_key_id,request.consumer_audit_source_sha256].every(v=>typeof v==='string'&&SHA64.test(v))||
+       request.recipient_key_id===request.ack_key_id)throw Error('pi_owner_retention_archive_binding_mismatch');
+  }else if(!REQ.test(request.retention_enrollment_id))throw Error('pi_owner_retention_revoke_identity');
+  return {request_id:request.request_id,approval_hash:await shaHex(te.encode(canonicalPiJson(approval)))};
+}
+
 // Cloudflare-held signer: exact independent root release domain using the
 // retained DO Ed25519 identity. This validates an owner decision only; it
 // does NOT authorize the GitHub-deployable console to access signing custody.
