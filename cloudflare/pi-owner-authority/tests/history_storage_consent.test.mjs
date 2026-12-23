@@ -420,3 +420,46 @@ test("private signer maintenance readback reports exact trust without key, token
   assert.equal((await readback.fetch()).status,404);
   assert.equal((await new PiSignerMaintenanceReadback({}, {...env,PI_OWNER_ENROLLED_PUB_SHA256:"b".repeat(64)}).inspect()).root_public_key_matches_enrolled_pin,false);
 });
+
+test('standing is an explicit signed action; dispatch expiry still enforced',async()=>{
+  const now=Date.now();
+  const [req,grant]=sample(now);
+  const standing='pi.storage.maintenance_consent.apply_standing';
+  req.action=standing;
+  await assert.rejects(validatePiHistoryStorageConsent(grant,req,now),/scope_mismatch/);
+  grant.action=standing;
+  assert.equal((await validatePiHistoryStorageConsent(grant,req,now)).request_id,req.request_id);
+  await assert.rejects(validatePiHistoryStorageConsent(grant,req,now+3600001),/expired_or_overlong/);
+  await assert.rejects(validatePiHistoryStorageConsent({...grant,mode:'UNTIL_REVOKED'},req,now),Error);
+});
+
+test('standing projection distinguishes dispatch expiry and verified grant from batch',async()=>{
+  const id='ccpi-history-standing-fixture',receipt={
+    schema:'commandcenter.pi.history_storage_consent_result.v1',
+    node_id:'cc-pi4',request_id:id,
+    action:'pi.storage.maintenance_consent.apply_standing',
+    release_id:'rf20bfd283e35',helper_git_blob:HELPER,
+    scope:'LOSSLESS_IDENTICAL_27A_27B_ONLY',
+    expires_at:'2026-11-26T15:00:00+00:00',
+    status:'passed',code:'STANDING_CONSENT_ROOT_READBACK_VERIFIED',
+    request_sha256:'a'.repeat(64),signed_grant_sha256:'b'.repeat(64),
+    read_only:false,broker_mutation_attempted:false,gateway_mutation_attempted:false,
+    unique_content_deleted:false,replay_allowed:false,
+    started_at:'2026-11-26T14:10:00+00:00',finished_at:'2026-11-26T14:10:01+00:00',
+  };
+  const original=globalThis.fetch;
+  globalThis.fetch=async()=>new Response(JSON.stringify({
+    sha:'c'.repeat(40),encoding:'base64',
+    content:Buffer.from(JSON.stringify(receipt)).toString('base64'),
+    size:Buffer.byteLength(JSON.stringify(receipt)),
+  }),{status:200,headers:{'content-type':'application/json'}});
+  try {
+    const env={PI_OWNER_QUEUE_GITHUB_TOKEN:'x'.repeat(32)};
+    const projected=await readPiStorageConsentReceipt(env,id);
+    assert.equal(projected.authorization_mode,'UNTIL_REVOKED_OR_POLICY_DRIFT');
+    assert.equal(projected.dispatch_expires_at,receipt.expires_at);
+    assert.equal(projected.maintenance_batch_verified,false);
+    receipt.code='CONSENT_ROOT_READBACK_VERIFIED';
+    await assert.rejects(readPiStorageConsentReceipt(env,id),/identity_invalid/);
+  } finally {globalThis.fetch=original}
+});

@@ -288,10 +288,10 @@ I approve only this exact existing bot restart, not Gateway restart or trading a
 <pre id="rejoin-result" role="status" aria-live="polite"></pre></section>
 
 <section><h2>Storage maintenance authorization</h2>
-<p>Only byte-identical 14TH27A/27B history deduplication. This is separate from software installation, Gateway/BOT recovery and trading permission. The current release uses a time-limited signed maintenance consent; approval enables the installed timer, not immediate cleanup. Revocation stops new batches, not a batch already running. Standing automated renewal is not yet installed.</p>
+<p>Only byte-identical 14TH27A/27B history deduplication. This is separate from software installation, Gateway/BOT recovery and trading permission. The exact action apply is timed consent. The separate apply_standing action authorizes routine maintenance until revoked or the reviewed maintenance policy/helper changes; its expiry limits dispatch only. Approval enables the installed timer, not immediate cleanup. Revocation stops new batches, not a batch already running.</p>
 <button id="load-storage">Load non-executing consent proposal</button>
 <label>Exact fresh typed request</label><textarea id="storage-request" spellcheck="false"></textarea>
-<p><label><input id="storage-approved" type="checkbox" style="width:auto"> I approve this exact apply or revoke action, installed release, helper, lossless scope and expiry.</label></p>
+<p><label><input id="storage-approved" type="checkbox" style="width:auto"> I approve this exact timed apply, standing apply, or revoke action, installed release, helper, lossless scope and dispatch expiry. Standing means until revoked or policy drift.</label></p>
 <p id="storage-freshness">Load or enter the exact request to see its expiry.</p>
 <button id="approve-storage" disabled>Sign and dispatch exact history consent action</button>
 <label>Storage request ID</label><input id="storage-rid">

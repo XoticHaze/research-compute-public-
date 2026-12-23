@@ -179,7 +179,8 @@ export async function validatePiHistoryStorageConsent(approval, request, now = D
   if (request.schema !== 'commandcenter.pi.history_storage_request.v1'
       || request.node_id !== 'cc-pi4'
       || !['pi.storage.maintenance_consent.apply',
-             'pi.storage.maintenance_consent.revoke'].includes(request.action)
+             'pi.storage.maintenance_consent.revoke',
+             'pi.storage.maintenance_consent.apply_standing'].includes(request.action)
       || !REQ.test(request.request_id)
       || !/^r[0-9a-f]{12}$/.test(request.expected_release)
       || request.helper_git_blob !== STORAGE_HELPER_BLOB
@@ -834,6 +835,8 @@ export async function readPiStorageConsentReceipt(env, requestId) {
   const validPassedCode =
     (receipt.action === 'pi.storage.maintenance_consent.apply'
       && receipt.code === 'CONSENT_ROOT_READBACK_VERIFIED')
+    || (receipt.action === 'pi.storage.maintenance_consent.apply_standing'
+      && receipt.code === 'STANDING_CONSENT_ROOT_READBACK_VERIFIED')
     || (receipt.action === 'pi.storage.maintenance_consent.revoke'
       && ['CONSENT_REVOKED','CONSENT_ALREADY_ABSENT'].includes(receipt.code));
   const expiryValid = typeof receipt?.expires_at === 'string'
@@ -843,7 +846,8 @@ export async function readPiStorageConsentReceipt(env, requestId) {
   if (receipt?.schema !== 'commandcenter.pi.history_storage_consent_result.v1'
       || receipt.node_id !== 'cc-pi4' || receipt.request_id !== requestId
       || !['pi.storage.maintenance_consent.apply',
-              'pi.storage.maintenance_consent.revoke'].includes(receipt.action)
+              'pi.storage.maintenance_consent.revoke',
+              'pi.storage.maintenance_consent.apply_standing'].includes(receipt.action)
       || !['passed','failed','indeterminate'].includes(receipt.status)
       || receipt.replay_allowed !== false
       || receipt.read_only !== false
@@ -866,6 +870,11 @@ export async function readPiStorageConsentReceipt(env, requestId) {
     release_id:typeof receipt.release_id==='string'?receipt.release_id:null,
     expires_at:typeof receipt.expires_at==='string'?receipt.expires_at:null,
     finished_at:typeof receipt.finished_at==='string'?receipt.finished_at:null,
+    ...(receipt.action === 'pi.storage.maintenance_consent.apply_standing'
+      ? {authorization_mode:'UNTIL_REVOKED_OR_POLICY_DRIFT',
+         standing_consent_verified:receipt.status==='passed'
+            && receipt.code==='STANDING_CONSENT_ROOT_READBACK_VERIFIED',
+         dispatch_expires_at:receipt.expires_at}:{}),
     root_receipt_verified:true, maintenance_batch_verified:false,
     protected_release_verified:false,
   };
