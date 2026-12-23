@@ -48,6 +48,13 @@ const STORAGE_CONSENT_GRANT_FIELDS = [
 ];
 const STORAGE_HELPER_BLOB = 'd83c712b657a2e1b40c1a829ced48ab49de4da8f';
 const STORAGE_SCOPE = 'LOSSLESS_IDENTICAL_27A_27B_ONLY';
+const COMPACT_STORAGE_SCOPE = 'VERIFIED_CLOSED_MARKET_EQUITY_IDLE_ONLY';
+const COMPACT_STORAGE_HELPER_BLOB = 'f114e4409079bd35e67fdfa043e102b03345f367';
+function storageScopeMatches(value) {
+  return (value?.scope === STORAGE_SCOPE && value.helper_git_blob === STORAGE_HELPER_BLOB)
+    || (value?.scope === COMPACT_STORAGE_SCOPE && value.helper_git_blob === COMPACT_STORAGE_HELPER_BLOB
+        && ['pi.storage.maintenance_consent.apply_standing','pi.storage.maintenance_consent.revoke'].includes(value.action));
+}
 const STORAGE_REQUEST = 'pi-node/storage-consent-request.json';
 const STORAGE_GRANT = 'pi-node/storage-consent-signed-approval.json';
 const BASE_REQUEST = [
@@ -184,8 +191,7 @@ export async function validatePiHistoryStorageConsent(approval, request, now = D
              'pi.storage.maintenance_consent.apply_standing'].includes(request.action)
       || !REQ.test(request.request_id)
       || !/^r[0-9a-f]{12}$/.test(request.expected_release)
-      || request.helper_git_blob !== STORAGE_HELPER_BLOB
-      || request.scope !== STORAGE_SCOPE
+      || !storageScopeMatches(request)
       || approval.schema !== 'commandcenter.pi.history_storage_grant.v1'
       || approval.node_id !== 'cc-pi4'
       || approval.request_id !== request.request_id
@@ -193,7 +199,7 @@ export async function validatePiHistoryStorageConsent(approval, request, now = D
       || approval.created_at !== request.created_at
       || approval.expected_release !== request.expected_release
       || approval.helper_git_blob !== request.helper_git_blob
-      || approval.scope !== STORAGE_SCOPE
+      || approval.scope !== request.scope
       || approval.expires_at !== request.expires_at) {
     throw new Error('pi_owner_history_storage_scope_mismatch');
   }
@@ -980,8 +986,7 @@ export async function readPiStorageConsentReceipt(env, requestId) {
       || receipt.unique_content_deleted !== false
       || (!releaseValid && (receipt.status === 'passed' || receipt.release_id !== null))
       || (!expiryValid && (receipt.status === 'passed' || receipt.expires_at !== null))
-      || receipt.helper_git_blob !== STORAGE_HELPER_BLOB
-      || receipt.scope !== STORAGE_SCOPE
+      || !storageScopeMatches(receipt)
       || !SHA64.test(receipt.request_sha256 || '')
       || (receipt.status === 'passed'
         && (!SHA64.test(receipt.signed_grant_sha256 || '') || !validPassedCode))) {
@@ -989,7 +994,7 @@ export async function readPiStorageConsentReceipt(env, requestId) {
   }
   return {
     schema:'commandcenter.pi.history_storage_consent_projection.v1',
-    request_id:requestId, action:receipt.action, status:receipt.status,
+    request_id:requestId, action:receipt.action, status:receipt.status, scope:receipt.scope,
     code:typeof receipt.code==='string'?receipt.code:null,
     release_id:typeof receipt.release_id==='string'?receipt.release_id:null,
     expires_at:typeof receipt.expires_at==='string'?receipt.expires_at:null,
