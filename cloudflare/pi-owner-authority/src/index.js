@@ -1,5 +1,6 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { scheduledRootPermit } from './scheduled_root_permit.js';
+import { freshRootReviewFromTemplate } from './root_proposal_refresh.js';
 // Independently administered neutral-account Cloudflare ONLY Pi root authorization service.
 // This script MUST NOT be deployed by GitHub-controlled Worker credentials.
 // No private key is accepted from a request, repository, or caller.
@@ -227,7 +228,36 @@ async function readIndependentPermit(env) {
   if(raw.length>2048||raw.length!==file.size) throw Error('independent_permit_file_invalid');
   return JSON.parse(raw);
 }
+async function readFixedRootReviewFile(env,path,ref,max){
+  const token=String(env.PI_OWNER_QUEUE_GITHUB_TOKEN||'');
+  if(token.length<20)throw Error('pi_owner_queue_credential_missing');
+  const remote=await fetch('https://api.github.com/repos/XoticHaze/CommandCenter-gate-control/contents/'+path+'?ref='+ref,{
+    headers:{authorization:'Bearer '+token,accept:'application/vnd.github+json','x-github-api-version':'2022-11-28','user-agent':'commandcenter-pi-owner-authority-v1'},redirect:'manual'});
+  if(!remote.ok)throw Error('pi_owner_fixed_review_file_unavailable');
+  const file=await remote.json();
+  if(!/^[a-f0-9]{40}$/.test(String(file?.sha||''))||file.encoding!=='base64'||!Number.isInteger(file.size)||file.size<1||file.size>max||typeof file.content!=='string')
+    throw Error('pi_owner_fixed_review_file_invalid');
+  const raw=Uint8Array.from(atob(file.content.replace(/\s/g,'')),x=>x.charCodeAt(0));
+  if(raw.length!==file.size)throw Error('pi_owner_fixed_review_file_size_mismatch');
+  return raw;
+}
+async function readRootReviewTemplate(env){
+  const json=raw=>JSON.parse(new TextDecoder().decode(raw));
+  const t=json(await readFixedRootReviewFile(env,'pi-node/root-release-review-template.json','pi-node-inbox',4096));
+  return await freshRootReviewFromTemplate(t,{
+    readPriorRequest:async()=>json(await readFixedRootReviewFile(env,'pi-node/release-request.json','pi-node-inbox',4096)),
+    readPriorTerminal:async rid=>readPiRootReleaseReceipt(env,rid),
+    readManifest:async sourceSha=>{
+      if(!/^[a-f0-9]{40}$/.test(sourceSha))throw Error('pi_owner_artifact_source_identity_invalid');
+      return readFixedRootReviewFile(env,'pi-node/artifacts/ccpi-update-'+sourceSha.slice(0,12)+'/manifest.json','pi-node-release-artifacts',20000);
+    }
+  });
+}
 async function readPendingCCRootRelease(env) {
+  // Off unless independently reviewed and enabled on the existing owner
+  // signer. A template mismatch is a hold, never a silent legacy fallback.
+  if(flag(env.PI_OWNER_ROOT_REVIEW_TEMPLATE_ENABLED))return readRootReviewTemplate(env);
+
   // Fixed private Git transport, not arbitrary repository/path/URL input.
   // The owner sees the current pending proposal and must explicitly review it.
   const token=String(env.PI_OWNER_QUEUE_GITHUB_TOKEN||'');

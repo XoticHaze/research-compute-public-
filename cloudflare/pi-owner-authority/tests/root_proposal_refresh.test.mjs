@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import {freshRootReviewFromTemplate as fresh} from './root_proposal_refresh.js';
+const now=Date.parse('2026-12-23T13:00:00Z'),source='a'.repeat(40),prevSource='b'.repeat(40),prev='r'+'c'.repeat(12),active='r'+'d'.repeat(12);
+const prior={request_id:'ccpi2-'+'e'.repeat(64)+'-1234567890abcdef',action:'pi.release.apply',node_id:'cc-pi4',source_sha:prevSource,expected_release:prev};
+const receipt={root_receipt_verified:true,status:'passed',replay_allowed:false,request_id:prior.request_id,source_sha:prevSource,predecessor:prev,accepted_generation:active};
+const manifest={schema:'commandcenter.pi.release_artifact.v1',source_repo:'XoticHaze/CommandCenter',source_sha:source,source_ref:'main',expected_release:active,file_count:23,files:Object.fromEntries(Array.from({length:23},(_,i)=>['fixture'+i,'f'.repeat(40)]))};
+const raw=new TextEncoder().encode(JSON.stringify(manifest)+'\n');
+const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',raw))].map(x=>x.toString(16).padStart(2,'0')).join('');
+const t={schema:'commandcenter.pi.root_release.review_template.v1',node_id:'cc-pi4',source_repo:'XoticHaze/CommandCenter',source_sha:source,expected_release:active,manifest_sha256:hash,predecessor_receipt_id:prior.request_id};
+const kw={readPriorRequest:async()=>prior,readPriorTerminal:async()=>receipt,readManifest:async()=>raw,now,randomBytes:()=>new Uint8Array(8).fill(1)};
+let r=await fresh(t,kw);assert.equal(r.request.request_id,'ccpi2-'+hash+'-0101010101010101');assert.equal(Date.parse(r.request.expires_at)-now,540000);assert.equal(r.queue_mutation_attempted,false);assert.equal(r.cloudflare_signature_issued,false);
+let later=await fresh(t,{...kw,now:now+900000,randomBytes:()=>new Uint8Array(8).fill(2)});assert.notEqual(later.request.request_id,r.request.request_id);assert.equal(Date.parse(later.request.expires_at)-Date.parse(later.request.created_at),540000);
+for(const v of [{...receipt,status:'PENDING'},{...receipt,status:'failed'},{...receipt,accepted_generation:prev},{...receipt,root_receipt_verified:false}])await assert.rejects(fresh(t,{...kw,readPriorTerminal:async()=>v}));
+await assert.rejects(fresh(t,{...kw,readPriorRequest:async()=>({...prior,request_id:'different-queued'})}));
+await assert.rejects(fresh(t,{...kw,readManifest:async()=>new Uint8Array([1,2,3])}));
+await assert.rejects(fresh({...t,source_repo:'unrelated'},kw));
+console.log('9 exact root proposal review cases passed; fresh bounded IDs, zero signatures or queue mutations');
