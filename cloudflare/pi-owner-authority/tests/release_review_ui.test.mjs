@@ -33,6 +33,9 @@ function setup() {
       ok: status === 200, status, json: async () => body,
     });
     if (path === '/api/status') return response({ initialized: true });
+    if (path === '/api/bars-proposal') return response({request:{...proposal,action:'pi.ibkr_bars_readonly',request_id:'bars-ui-fixture-id'}});
+    if (path === '/api/approve-bars') return response({dispatched:true});
+    if (path.startsWith('/api/bars-receipt?')) return response({status:'passed',recipient_decryption_verified:false});
     if (path === '/api/storage-proposal')
       return response({ error: 'history_storage_disabled' }, 403);
     if (path === '/api/rejoin-proposal')
@@ -172,4 +175,16 @@ test('receipt operations preserve other result surfaces and report their own err
   assert.equal(get('result').textContent,root);
   assert.match(get('rejoin-result').textContent,/Check native bot-only rejoin receipt failed/);
   assert.match(get('storage-result').textContent,/Check native history storage consent receipt failed/);
+});
+
+test('bar review uses dedicated proposal, explicit confirm, and independent receipt',async()=>{
+ const {get,calls}=setup();
+ await get('load-proposal').onclick(); const root=get('result').textContent;
+ await get('load-bars').onclick(); const p=JSON.parse(get('bars-request').value);
+ assert.equal(p.action,'pi.ibkr_bars_readonly');
+ await get('approve-bars').onclick();assert.ok(!calls.some(x=>x.path==='/api/approve-bars'));
+ get('bars-approved').checked=true;await get('approve-bars').onclick();
+ assert.deepEqual(JSON.parse(calls.at(-1).options.body),{request:p,approve_exact_bars_readonly:true});
+ await get('bars-receipt').onclick();assert.match(get('bars-result').textContent,/"recipient_decryption_verified": false/);
+ assert.equal(get('result').textContent,root);
 });

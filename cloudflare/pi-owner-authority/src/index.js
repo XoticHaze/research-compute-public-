@@ -10,6 +10,7 @@ import {
   validatePiCloudRootReleaseApproval,
   validatePiCloudBotRejoinApproval,
   validatePiHistoryStorageConsent,
+  canonicalPiBarsJson, unsignedPiBarsGrant, validatePiBarsApproval, publishPiBarsGrant, readPiBarsReceipt,
   validatePiHistoryArchiveEnrollment, unsignedHistoryArchiveGrant, publishPiHistoryArchiveGrant, readPiHistoryArchiveReceipt,
   publishPiStorageConsentGrant,
   readPiStorageConsentReceipt,
@@ -77,11 +78,11 @@ function signer(env) {
   if (!env.PI_OWNER_APPROVER) throw Error('protected_signer_binding_missing');
   return env.PI_OWNER_APPROVER.get(env.PI_OWNER_APPROVER.idFromName(OWNER_ID));
 }
-async function doRequest(env,method,path,payload) {
+async function doRequest(env,method,path,payload,serialize=canonicalPiJson) {
   const init={method};
   if (method==='POST') {
     init.headers={'content-type':'application/json'};
-    init.body=canonicalPiJson(payload);
+    init.body=serialize(payload);
   }
   const raw=await signer(env).fetch(new Request('https://pi-owner.internal'+path,init));
   const data=await raw.json();
@@ -111,6 +112,7 @@ async function status(env) {
     normal_release_enabled:flag(env.PI_OWNER_NORMAL_RELEASE_ENABLED),
     bot_rejoin_enabled:flag(env.PI_OWNER_BOT_REJOIN_ENABLED),
     history_storage_enabled:flag(env.PI_OWNER_HISTORY_STORAGE_ENABLED),
+    ibkr_bars_enabled:flag(env.PI_OWNER_IBKR_BARS_ENABLED),
   };
 }
 function unsignedGrant(request) {
@@ -175,6 +177,24 @@ async function readPendingHistoryStorage(env) {
   return {schema:'commandcenter.pi.history_storage_proposal.v1',
     request,review_only:true,cloudflare_signature_issued:false,
     root_consent_installed:false};
+}
+
+async function readPendingBars(env) {
+  const token=String(env.PI_OWNER_QUEUE_GITHUB_TOKEN||'');
+  if(token.length<20)throw Error('pi_owner_queue_credential_missing');
+  const remote=await fetch('https://api.github.com/repos/XoticHaze/CommandCenter-gate-control/contents/pi-node/ibkr-bars-proposal.json?ref=pi-node-inbox',
+    {headers:{authorization:'Bearer '+token,accept:'application/vnd.github+json','x-github-api-version':'2022-11-28',
+      'user-agent':'commandcenter-pi-owner-authority-v1','cache-control':'no-cache, no-store, max-age=0'},redirect:'manual'});
+  if(!remote.ok)throw Error('pi_owner_bars_proposal_http_'+remote.status);
+  const file=await remote.json();
+  if(!/^[a-f0-9]{40}$/.test(String(file?.sha||''))||file.encoding!=='base64'||!Number.isInteger(file.size)
+    ||file.size<1||file.size>8192||typeof file.content!=='string')throw Error('pi_owner_bars_proposal_invalid');
+  const raw=atob(file.content.replace(/\s/g,''));
+  if(raw.length!==file.size||raw.length>8192||!/^[\x09\x0a\x0d\x20-\x7e]*$/.test(raw))throw Error('pi_owner_bars_proposal_invalid');
+  const request=JSON.parse(raw);
+  await validatePiBarsApproval(await unsignedPiBarsGrant(request),request);
+  return {schema:'commandcenter.pi.ibkr_bars_proposal.v1',request,review_only:true,
+    cloudflare_signature_issued:false,root_execution_verified:false,recipient_decryption_verified:false};
 }
 
 async function readPendingHistoryArchive(env) {
@@ -353,6 +373,15 @@ I approve only this exact existing bot restart, not Gateway restart or trading a
 <label>Archive request ID</label><input id="archive-rid">
 <button id="archive-receipt">Check native archive authorization receipt</button>
 <pre id="archive-result" role="status" aria-live="polite"></pre></section>
+<section><h2>Pi read-only IBKR historical bars</h2>
+<p>One exact bounded completed-bar request on the existing authenticated Gateway (no new login, account state, order or trading approval). Review the contract conId, expiry where relevant, bar interval, duration, installed source, recipient public-key fingerprint and expiry. Only the independently authenticated private recipient can decrypt. A passed root receipt is not decryption or market-data acceptance.</p>
+<button id="load-bars">Load non-executing read-only bars proposal</button>
+<label>Exact fresh typed request</label><textarea id="bars-request" spellcheck="false"></textarea>
+<p><label><input id="bars-approved" type="checkbox" style="width:auto"> I approve this exact read-only request and independently verified one-run private recipient; no orders or Gateway changes.</label></p>
+<p id="bars-freshness">Load the exact request to see its expiry.</p>
+<button id="approve-bars" disabled>Sign and dispatch exact bars read once</button>
+<label>Bars request ID</label><input id="bars-rid"><button id="bars-receipt">Check native bars receipt</button>
+<pre id="bars-result" role="status" aria-live="polite"></pre></section>
 <script src="/owner.js" defer></script></body></html>`;
 const client=`const $=x=>document.getElementById(x);
 async function api(path,doc){
@@ -507,7 +536,11 @@ const refreshReview=[
  bindReview({operation:'encrypted history archive',input:'archive-request',checkbox:'archive-approved',submit:'approve-archive',load:'load-archive',
   output:'archive-result',freshness:'archive-freshness',receiptId:'archive-rid',receiptButton:'archive-receipt',
   receiptLabel:'Check native archive authorization receipt',receipt:'archive-receipt',proposal:'archive-proposal',approve:'approve-archive',
-  confirm:'approve_exact_archive_egress',stale:'pi_owner_archive_not_fresh'})
+  confirm:'approve_exact_archive_egress',stale:'pi_owner_archive_not_fresh'}),
+ bindReview({operation:'IBKR read-only bars',input:'bars-request',checkbox:'bars-approved',submit:'approve-bars',load:'load-bars',
+  output:'bars-result',freshness:'bars-freshness',receiptId:'bars-rid',receiptButton:'bars-receipt',
+  receiptLabel:'Check native read-only bars receipt',receipt:'bars-receipt',proposal:'bars-proposal',approve:'approve-bars',
+  confirm:'approve_exact_bars_readonly',stale:'pi_owner_bars_not_fresh'})
 ];
 if(typeof window!=='undefined')window.setInterval(()=>refreshReview.forEach(sync=>sync()),1000);
 refresh();`;
@@ -559,6 +592,10 @@ export default {
         return response(await readPendingCCRootRelease(env));
       if (request.method==='GET' && url.pathname==='/api/rejoin-proposal')
         return response(await readPendingBotRejoin(env));
+      if (request.method==='GET' && url.pathname==='/api/bars-proposal')
+        return response(await readPendingBars(env));
+      if (request.method==='GET' && url.pathname==='/api/bars-receipt')
+        return response(await readPiBarsReceipt(env,url.searchParams.get('request_id')));
       if (request.method==='GET' && url.pathname==='/api/archive-proposal')
         return response(await readPendingHistoryArchive(env));
       if (request.method==='GET' && url.pathname==='/api/archive-receipt')
@@ -600,6 +637,21 @@ export default {
             || input.confirm_independently_enrolled_on_pi!==true)
           throw Error('independent_root_enrollment_required');
         return response(await doRequest(env,'POST','/enroll',{...input,operator:identity}),201);
+      }
+      if (url.pathname==='/api/approve-bars') {
+        strict(input,['request','approve_exact_bars_readonly']);
+        if(!flag(env.PI_OWNER_IBKR_BARS_ENABLED)||!flag(env.PI_OWNER_SIGNER_ENABLED)||input.approve_exact_bars_readonly!==true)
+          throw Error('cloudflare_ibkr_bars_readonly_not_admitted');
+        const staged=await readPendingBars(env);
+        if(canonicalPiBarsJson(staged.request)!==canonicalPiBarsJson(input.request))
+          throw Error('pi_owner_bars_proposal_mismatch');
+        const approval=await unsignedPiBarsGrant(input.request);
+        await validatePiBarsApproval(approval,input.request);
+        const issued=await doRequest(env,'POST','/sign',{
+          kind:'ibkr_bars',request:input.request,approval,approve_exact_bars_readonly:true,operator:identity,
+        },canonicalPiBarsJson);
+        const dispatched=await publishPiBarsGrant(env,input.request,issued.signed_grant);
+        return response({...dispatched,cloudflare_signature_issued:true,root_execution_verified:false},202);
       }
       if (url.pathname==='/api/approve-archive') {
         strict(input,['request','approve_exact_archive_egress']);

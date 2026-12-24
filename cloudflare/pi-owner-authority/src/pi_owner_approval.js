@@ -9,6 +9,7 @@ const DOMAINS = Object.freeze({
   rejoin: 'commandcenter.pi.bot_rejoin_approval.v1\u0000',
   history_storage: 'commandcenter.pi.history_storage_approval.v1\u0000',
   history_archive: 'commandcenter.pi.history_archive.enrollment_grant.v1\u0000',
+  ibkr_bars: 'commandcenter.pi.ibkr_bars_readonly_approval.v1\u0000',
 });
 const B_FIELDS = [
   'schema', 'node_id', 'request_id', 'request_sha256', 'source_sha', 'image_ref',
@@ -535,13 +536,16 @@ export class PiOwnerApprovalState {
                     || body.approve_exact_storage_consent !== true))
             || (body.kind === 'history_archive'
                 && (this.env.PI_OWNER_HISTORY_ARCHIVE_ENABLED !== '1'
-                    || body.approve_exact_archive_egress !== true))) {
+                    || body.approve_exact_archive_egress !== true))
+            || (body.kind === 'ibkr_bars'
+                && (this.env.PI_OWNER_IBKR_BARS_ENABLED !== '1'
+                    || body.approve_exact_bars_readonly !== true))) {
           throw new Error('pi_owner_protected_activation_incomplete');
         }
         const entry = await this.ctx.storage.get('pi_owner_key_v1');
         const enrolled = await this.ctx.storage.get('pi_owner_enrollment_v1');
         if (!entry || !enrolled || enrolled.key_sha256 !== entry.public_key_sha256
-            || (!scheduled && body.kind !== 'history_storage' && body.kind !== 'history_archive' && body.approve_exact_release !== true)
+            || (!scheduled && body.kind !== 'history_storage' && body.kind !== 'history_archive' && body.kind !== 'ibkr_bars' && body.approve_exact_release !== true)
             || !safeEq(String(this.env.PI_OWNER_ENROLLED_PUB_SHA256 || ''), entry.public_key_sha256)) {
           throw new Error('pi_owner_trust_anchor_not_activated');
         }
@@ -553,7 +557,9 @@ export class PiOwnerApprovalState {
               ? await validatePiHistoryStorageConsent(body.approval, body.request)
               : body.kind === 'history_archive'
                 ? await validatePiHistoryArchiveEnrollment(body.approval, body.request)
-                : await validatePiOwnerApproval(body.kind, body.approval, body.request);
+                : body.kind === 'ibkr_bars'
+                  ? await validatePiBarsApproval(body.approval, body.request)
+                  : await validatePiOwnerApproval(body.kind, body.approval, body.request);
         const storageKey = 'pi_owner_issued_v1/' + accepted.request_id;
         const permitKey = permit ? 'pi_owner_scheduled_permit_v1/' + permit.permit_id : null;
         const previous = await this.ctx.storage.get(storageKey);
@@ -635,9 +641,9 @@ function queueSlotFree(old, newRequestId, now) {
   const expiry = Date.parse(previous.expires_at || '');
   return Number.isFinite(expiry) && expiry <= now - 120000;
 }
-async function githubPut(token, path, doc, old) {
+async function githubPut(token, path, doc, old, serialize=canonicalPiJson) {
   const body = {message:'ccpi owner-signed exact approval: protected phone action',
-    content:b64(te.encode(canonicalPiJson(doc))), branch:QUEUE_REF};
+    content:b64(te.encode(serialize(doc))), branch:QUEUE_REF};
   if (old) body.sha = old.sha;
   const url = 'https://api.github.com/repos/' + QUEUE_REPO + '/contents/' + path;
   const response = await fetch(url, {
@@ -651,7 +657,7 @@ async function githubPut(token, path, doc, old) {
   if (!SHA40.test(result?.content?.sha || '') || !SHA40.test(result?.commit?.sha || '')) {
     throw new Error('pi_owner_private_queue_write_unverified');
   }
-  const expected = {sha:result.content.sha, text:canonicalPiJson(doc)};
+  const expected = {sha:result.content.sha, text:serialize(doc)};
   const exact = observed => observed?.sha === expected.sha && observed.text === expected.text;
   // Verify the bytes from the immutable commit returned by this single PUT.
   // Never treat a stale moving-branch response as a failed write to replay.
@@ -1007,4 +1013,129 @@ export async function readPiStorageConsentReceipt(env, requestId) {
     root_receipt_verified:true, maintenance_batch_verified:false,
     protected_release_verified:false,
   };
+}
+
+const BAR_REQ='pi-node/ibkr-bars-request.json', BAR_GRANT='pi-node/ibkr-bars-signed-approval.json';
+const BAR_ACTION='pi.ibkr_bars_readonly', BAR_SCHEMA='commandcenter.pi.ibkr_bars_readonly_request.v1',
+ BAR_APPROVAL='commandcenter.pi.ibkr_bars_readonly_approval.v1', BAR_RESULT='commandcenter.pi.ibkr_bars_readonly_result.v1';
+const BAR_ID=/^[A-Za-z0-9._:-]{12,96}$/;
+const BAR_FIELDS=['schema','node_id','action','request_id','run_id','source_repo','source_sha','expected_release',
+ 'created_at','expires_at','contracts','bar_size_setting','duration_str','recipient_b64','recipient_key_id'];
+const BAR_CONTRACT=['symbol','secType','conId','exchange','currency'];
+const BAR_EXTRA=['lastTradeDateOrContractMonth','right','strike','multiplier','tradingClass','localSymbol','primaryExchange'];
+// Bound strike precision to a Python/JS canonical decimal intersection.
+// No numeric relaxation in the existing approval or other request domains.
+function barStrike(v){return typeof v==='number'&&Number.isFinite(v)&&v>=0.0001&&v<=1000000&&Math.round(v*10000)/10000===v;}
+function barStable(v,key){
+ if(Array.isArray(v))return v.map(x=>barStable(x));
+ if(object(v))return Object.fromEntries(Object.keys(v).sort().map(k=>[k,barStable(v[k],k)]));
+ if(key==='strike'&&barStrike(v))return v;
+ return stable(v);
+}
+export function canonicalPiBarsJson(value){return JSON.stringify(barStable(value))+'\n';}
+export async function unsignedPiBarsGrant(request){
+ return {schema:BAR_APPROVAL,node_id:'cc-pi4',request_id:request.request_id,
+  request_sha256:await shaHex(te.encode(canonicalPiBarsJson(request))),source_sha:request.source_sha,
+  expected_release:request.expected_release,expires_at:request.expires_at,readonly_only:true,no_broker_mutation:true};
+}
+export async function validatePiBarsApproval(approval,req,now=Date.now()){
+ strictFields(req,BAR_FIELDS);
+ strictFields(approval,['schema','node_id','request_id','request_sha256','source_sha','expected_release','expires_at','readonly_only','no_broker_mutation']);
+ if(req.schema!==BAR_SCHEMA||req.action!==BAR_ACTION||req.node_id!=='cc-pi4'||req.source_repo!=='XoticHaze/CommandCenter'
+  ||typeof req.request_id!=='string'||!BAR_ID.test(req.request_id)||typeof req.run_id!=='string'||!/^[0-9]{17}$/.test(req.run_id)
+  ||typeof req.source_sha!=='string'||!SHA40.test(req.source_sha)||typeof req.expected_release!=='string'||!/^r[0-9a-f]{12}$/.test(req.expected_release)
+  ||!['1 min','2 mins','3 mins','5 mins','10 mins','15 mins','30 mins','1 hour'].includes(req.bar_size_setting)
+  ||!['1800 S','3600 S','1 D','2 D'].includes(req.duration_str))throw Error('pi_owner_bars_scope_mismatch');
+ const start=time(req.created_at),end=time(req.expires_at);
+ if(start>now+90000||start>=end||end<=now||end-start>1200000)throw Error('pi_owner_bars_not_fresh');
+ if(!Array.isArray(req.contracts)||req.contracts.length<1||req.contracts.length>3)throw Error('pi_owner_bars_contract_count');
+ const names=new Set(),mult=v=>typeof v==='string'&&/^[0-9]{1,9}$/.test(v)&&Number(v)>0;
+ for(const c of req.contracts){
+  if(!object(c)||!BAR_CONTRACT.every(k=>Object.hasOwn(c,k))||Object.keys(c).some(k=>![...BAR_CONTRACT,...BAR_EXTRA].includes(k))
+   ||typeof c.symbol!=='string'||!/^[A-Z][A-Z0-9.-]{0,23}$/.test(c.symbol)||names.has(c.symbol)
+   ||!['STK','FUT','OPT'].includes(c.secType)||!Number.isSafeInteger(c.conId)||c.conId<1||c.conId>2147483647
+   ||typeof c.exchange!=='string'||!/^[A-Z0-9.]{2,16}$/.test(c.exchange)
+   ||typeof c.currency!=='string'||!/^[A-Z]{3}$/.test(c.currency))throw Error('pi_owner_bars_exact_contract_required');
+  names.add(c.symbol);
+  const exp=Object.hasOwn(c,'lastTradeDateOrContractMonth');
+  if(c.secType==='STK'?exp:(!exp||typeof c.lastTradeDateOrContractMonth!=='string'||!/^[0-9]{6}(?:[0-9]{2})?$/.test(c.lastTradeDateOrContractMonth)))
+   throw Error('pi_owner_bars_expiry_invalid');
+  if(c.secType==='OPT'){
+   if(!['C','P'].includes(c.right)||!barStrike(c.strike)||!mult(c.multiplier))throw Error('pi_owner_bars_option_identity_required');
+  }else if(Object.hasOwn(c,'right')||Object.hasOwn(c,'strike')||(Object.hasOwn(c,'multiplier')&&(c.secType!=='FUT'||!mult(c.multiplier))))
+   throw Error('pi_owner_bars_contract_fields');
+  for(const k of ['tradingClass','localSymbol','primaryExchange'])if(Object.hasOwn(c,k)&&(typeof c[k]!=='string'||!/^[A-Za-z0-9 ._-]{1,40}$/.test(c[k])))throw Error('pi_owner_bars_contract_fields');
+ }
+ const key=req.recipient_b64;
+ if(typeof key!=='string'||!/^[A-Za-z0-9+/]{43}=$/.test(key)||unb64(key).length!==32||b64(unb64(key))!==key||unb64(key).every(x=>x===0)
+  ||req.recipient_key_id!=='sha256:'+await shaHex(unb64(key)))throw Error('pi_owner_bars_recipient_fingerprint_invalid');
+ if(te.encode(canonicalPiBarsJson(req)).length>8192)throw Error('pi_owner_bars_request_oversize');
+ if(canonicalPiJson(approval)!==canonicalPiJson(await unsignedPiBarsGrant(req)))throw Error('pi_owner_bars_approval_identity_mismatch');
+ return {request_id:req.request_id,approval_hash:await shaHex(te.encode(canonicalPiJson(approval)))};
+}
+export async function publishPiBarsGrant(env,req,signedGrant){
+ const token=String(env.PI_OWNER_QUEUE_GITHUB_TOKEN||'');
+ if(token.length<20)throw Error('pi_owner_queue_credential_missing');
+ const {key_id,signature_b64,...unsigned}=signedGrant||{};
+ await validatePiBarsApproval(unsigned,req);
+ if(key_id!==KEY_ID||typeof signature_b64!=='string'||!/^[A-Za-z0-9+/]{86}==$/.test(signature_b64))throw Error('pi_owner_bars_signature_shape_invalid');
+ const priorReq=await githubFile(token,BAR_REQ),priorGrant=await githubFile(token,BAR_GRANT);
+ const oldReqExact=priorReq?.text===canonicalPiBarsJson(req),oldGrantExact=priorGrant?.text===canonicalPiJson(signedGrant);
+ let priorTerminal=false;
+ if(priorReq&&priorGrant&&!oldReqExact&&!oldGrantExact){
+  try{
+   const oldReq=JSON.parse(priorReq.text),oldGrant=JSON.parse(priorGrant.text);
+   const {key_id,signature_b64,...oldUnsigned}=oldGrant;
+   if(oldReq.request_id!==req.request_id&&oldReq.request_id===oldGrant.request_id&&key_id===KEY_ID
+    &&typeof signature_b64==='string'&&/^[A-Za-z0-9+/]{86}==$/.test(signature_b64)
+    &&canonicalPiJson(oldUnsigned)===canonicalPiJson(await unsignedPiBarsGrant(oldReq))){
+    const observed=await readPiBarsReceipt(env,oldReq.request_id);
+    priorTerminal=observed.root_receipt_verified===true&&observed.replay_allowed===false&&observed.request_sha256===oldGrant.request_sha256
+      &&observed.run_id===oldReq.run_id&&observed.source_sha===oldReq.source_sha&&observed.expected_release===oldReq.expected_release;
+   }
+  }catch{}
+ }
+ if((!oldReqExact&&!priorTerminal&&!queueSlotFree(priorReq,req.request_id,Date.now()))
+   ||(!oldGrantExact&&!priorTerminal&&!queueSlotFree(priorGrant,req.request_id,Date.now()))
+   ||(oldReqExact&&!oldGrantExact))throw Error('pi_owner_bars_queue_occupied_or_replay');
+ const grantBlob=oldGrantExact?priorGrant.sha:await githubPut(token,BAR_GRANT,signedGrant,priorGrant);
+ if(!oldReqExact&&!(Date.parse(req.expires_at)>Date.now()))throw Error('pi_owner_bars_not_fresh');
+ const requestBlob=oldReqExact?priorReq.sha:await githubPut(token,BAR_REQ,req,priorReq,canonicalPiBarsJson);
+ return {schema:'commandcenter.pi.ibkr_bars_readonly_dispatch.v1',action:BAR_ACTION,request_id:req.request_id,run_id:req.run_id,
+  branch:QUEUE_REF,signed_grant_blob_sha:grantBlob,request_blob_sha:requestBlob,
+  recovered_exact_same_id:Boolean(oldReqExact||oldGrantExact),root_receipt_verified:false,
+  recipient_decryption_verified:false,broker_mutation_attempted:false,protected_mutation_claimed:false};
+}
+export async function readPiBarsReceipt(env,id){
+ if(typeof id!=='string'||!BAR_ID.test(id))throw Error('pi_owner_bars_receipt_id_invalid');
+ const token=String(env.PI_OWNER_QUEUE_GITHUB_TOKEN||'');
+ if(token.length<20)throw Error('pi_owner_queue_credential_missing');
+ const file=await githubFile(token,'pi-node/ibkr-bars-results/'+id+'/receipt.json','pi-node-outbox');
+ if(file===null)return {schema:'commandcenter.pi.ibkr_bars_receipt_projection.v1',request_id:id,status:'PENDING',root_receipt_verified:false,recipient_decryption_verified:false};
+ if(te.encode(file.text).length>8192)throw Error('pi_owner_bars_receipt_oversize');
+ const r=JSON.parse(file.text);
+ strictFields(r,['schema','node_id','action','request_id','run_id','request_sha256','source_sha','expected_release','status','message','started_at','finished_at','replay_allowed','broker_mutation_attempted','gateway_restart_attempted','market_bars_result']);
+ if(r.schema!==BAR_RESULT||r.node_id!=='cc-pi4'||r.action!==BAR_ACTION||r.request_id!==id||typeof r.run_id!=='string'||!/^[0-9]{17}$/.test(r.run_id)
+  ||!SHA64.test(r.request_sha256||'')||!SHA40.test(r.source_sha||'')||!/^r[0-9a-f]{12}$/.test(r.expected_release||'')
+  ||!['passed','failed','indeterminate'].includes(r.status)||r.replay_allowed!==false||r.broker_mutation_attempted!==false||r.gateway_restart_attempted!==false)
+  throw Error('pi_owner_bars_receipt_identity_mismatch');
+ time(r.started_at);time(r.finished_at);
+ let market=null;
+ if(r.status==='passed'){
+  const m=r.market_bars_result;
+  strictFields(m,['schema','request_id','run_id','row_count','contracts_count','last_completed_bar_timestamp_utc','ciphertext_sha256','recipient_key_id','chunk_count','no_broker_mutation','raw_bars_published']);
+  const bounded=(v,max)=>Number.isSafeInteger(v)&&v>=1&&v<=max;
+  if(r.message!=='ENCRYPTED_OHLCV_ONLY'||m.schema!==BAR_RESULT||m.request_id!==id||m.run_id!==r.run_id
+   ||!bounded(m.row_count,2400)||!bounded(m.contracts_count,3)||!bounded(m.chunk_count,32)||!SHA64.test(m.ciphertext_sha256||'')
+   ||!/^sha256:[0-9a-f]{64}$/.test(m.recipient_key_id||'')||m.no_broker_mutation!==true||m.raw_bars_published!==false)
+   throw Error('pi_owner_bars_receipt_metadata_invalid');
+  time(m.last_completed_bar_timestamp_utc);
+  market={row_count:m.row_count,contracts_count:m.contracts_count,last_completed_bar_timestamp_utc:m.last_completed_bar_timestamp_utc,
+   ciphertext_sha256:m.ciphertext_sha256,recipient_key_id:m.recipient_key_id,chunk_count:m.chunk_count};
+ }else if(r.market_bars_result!==null||(r.status==='failed'&&!['BROKER_READ_FAILED_REDACTED','CONTRACT_UNQUALIFIED','NO_BARS'].includes(r.message))
+  ||(r.status==='indeterminate'&&r.message!=='PREVIOUS_READ_INTERRUPTED_NO_REPLAY'))throw Error('pi_owner_bars_receipt_metadata_invalid');
+ return {schema:'commandcenter.pi.ibkr_bars_receipt_projection.v1',request_id:id,action:BAR_ACTION,run_id:r.run_id,
+  request_sha256:r.request_sha256,source_sha:r.source_sha,expected_release:r.expected_release,status:r.status,code:r.message,
+  finished_at:r.finished_at,root_receipt_verified:true,receipt_git_blob_sha:file.sha,replay_allowed:false,
+  recipient_decryption_verified:false,broker_mutation_attempted:false,market_bars_result:market};
 }
