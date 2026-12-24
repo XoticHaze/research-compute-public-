@@ -131,7 +131,7 @@ function unsignedHistoryStorageGrant(request) {
     action:request.action,
     expected_release:request.expected_release,
     helper_git_blob:request.helper_git_blob,
-    scope:'LOSSLESS_IDENTICAL_27A_27B_ONLY',
+    scope:request.scope,
     created_at:request.created_at,
     expires_at:request.expires_at,
   };
