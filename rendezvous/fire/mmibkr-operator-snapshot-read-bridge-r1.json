@@ -1,6 +1,6 @@
 {
   "schema": "mmibkr.operator_snapshot_read_bridge_request.v1",
-  "request_id": "chatbot_cloud_read_20261102144859936298",
-  "recipient_b64": "ZHuiWJDZFzrlMmTLIEspcHFOpQsyGgq5Ym8XwhJe9jA=",
-  "recipient_key_id": "sha256:348813cf97e64447c5027a5e21dcc8fb5c4c62db71a3eb035b8fce48c7a372d0"
+  "request_id": "dot-snapshot-20261225020630783237",
+  "recipient_b64": "kRiXOxZclBNA+ofG/u1frF5eiRFE8sO1hCUVcvkXvnI=",
+  "recipient_key_id": "sha256:c6eb60b5873895e0e35a82b9dca068fbefdd71eb9060dbb38708f4258cb87a94"
 }
