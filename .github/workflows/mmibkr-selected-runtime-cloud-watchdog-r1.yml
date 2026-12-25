@@ -67,9 +67,11 @@ jobs:
           python - <<'PY'
           import base64, json, os
           from urllib.error import HTTPError
+          from urllib.parse import urlencode
           from scripts.mmibkr_selected_runtime_cloud_watchdog_cooldown_v1 import (
               evaluate_b1_failure_cooldown,
               checkpoint_receipt_origin_admitted,
+              checkpoint_cache_inventory_admitted,
           )
           from urllib.request import Request, urlopen
 
@@ -178,6 +180,31 @@ jobs:
                   return None
               return receipt
 
+          inventory_checked={}
+          def retained_checkpoint(key):
+              if key in inventory_checked:
+                  return inventory_checked[key]
+              if len(inventory_checked) >= 16:
+                  print('MMIBKR_CLOUD_WATCHDOG_CHECKPOINT_INVENTORY_BUDGET_HELD=1')
+                  return False
+              query=urlencode({'ref':'refs/heads/main','key':key,'per_page':100})
+              req=Request(f'https://api.github.com/repos/{repo}/actions/caches?{query}',
+                          headers=headers)
+              try:
+                  with urlopen(req, timeout=20) as response:
+                      node=json.loads(response.read().decode())
+              except (OSError, ValueError):
+                  # Never dispatch on unavailable inventory; do not broaden
+                  # permissions or attempt unpinned recovery.
+                  print('MMIBKR_CLOUD_WATCHDOG_CHECKPOINT_INVENTORY_UNAVAILABLE=1')
+                  inventory_checked[key]=False
+                  return False
+              accepted=checkpoint_cache_inventory_admitted(node,key)
+              if not accepted:
+                  print('MMIBKR_CLOUD_WATCHDOG_CHECKPOINT_CACHE_NOT_RETAINED=1')
+              inventory_checked[key]=accepted
+              return accepted
+
           # The latest 50 runs can all be failed owners. Search older accepted
           # exact-source checkpoints before declaring the durable handoff lost.
           # Never reuse failed, unaccepted or cross-source receipts.
@@ -223,6 +250,7 @@ jobs:
                       and saved_key.endswith('-' + canonical_source)
                       and len(saved_sha) == 64
                       and all(ch in '0123456789abcdef' for ch in saved_sha)
+                      and retained_checkpoint(saved_key)
                   ):
                       checkpoint_key=saved_key
                       checkpoint_sha=saved_sha
@@ -244,6 +272,7 @@ jobs:
                       and predecessor_key.endswith('-' + canonical_source)
                       and len(predecessor_sha) == 64
                       and all(ch in '0123456789abcdef' for ch in predecessor_sha)
+                      and retained_checkpoint(predecessor_key)
                   ):
                       checkpoint_key=predecessor_key
                       checkpoint_sha=predecessor_sha
@@ -261,7 +290,7 @@ jobs:
               print('MMIBKR_CLOUD_WATCHDOG=no_current_source_checkpoint')
               print('MMIBKR_CLOUD_WATCHDOG_SOURCE_REF=' + canonical_source)
               print('::warning title=MM-IBKR selected-runtime owner not dispatched::'
-                    'No exact-source predecessor checkpoint; watchdog succeeded as an observation only')
+                    'No verified retained exact-source predecessor checkpoint; watchdog succeeded as an observation only')
               summary_path = os.environ.get('GITHUB_STEP_SUMMARY', '')
               if summary_path:
                   with open(summary_path, 'a', encoding='utf-8') as summary:
