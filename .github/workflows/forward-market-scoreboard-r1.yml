@@ -92,6 +92,8 @@ jobs:
       - run: python research/forward_scoreboard_lineage_r1.py --self-test
       - run: python -m pip install --disable-pip-version-check pandas==2.3.2
       - run: python research/forward_prospective_cohort_ledger_r1.py --self-test
+      - run: python -m unittest discover -s tests -p 'test_forward_same_run_core_r1.py' -v
+      - run: python -m unittest discover -s tests -p 'test_forward_current_ledger_selector_r1.py' -v
       - run: python -m unittest discover -s tests -p 'test_p160_frozen_oct2026_forward_nav_consumer_r1.py' -v
       - run: python research/forward_largecap_transport_observer_r1.py --self-test
       - run: python research/forward_bundle_publish_guard_r1.py --self-test
@@ -122,6 +124,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: '3.11'}
       - run: python -m pip install --disable-pip-version-check numpy pandas yfinance exchange_calendars==4.13.2
+      - run: python -m unittest discover -s tests -p 'test_p46_completed_price_admission_r1.py' -v
       - run: python -m research.p46_forward_observer_r2
       - uses: actions/upload-artifact@v4
         with:
@@ -131,6 +134,8 @@ jobs:
           retention-days: 90
 
   p438-semiconductor:
+    outputs:
+      status: ${{ steps.observer.outputs.status }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -138,8 +143,34 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: '3.11'}
       - run: python -m pip install --disable-pip-version-check numpy==1.26.4 pandas==2.2.3
-      - run: python research/p438_semiconductor_forward_mtd_r1.py
+      - name: Run the pinned P438 observer
+        id: observer
+        run: |
+          python - <<'PY'
+          import os, runpy
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.parse import urlsplit
+
+          result = Path("research/artifacts/p438_semiconductor_forward_mtd_r1.json")
+          result.unlink(missing_ok=True)
+          try:
+              runpy.run_path("research/p438_semiconductor_forward_mtd_r1.py", run_name="__main__")
+          except HTTPError as exc:
+              if exc.code != 403 or urlsplit(exc.url).hostname != "api.nasdaq.com":
+                  raise
+              result.unlink(missing_ok=True)
+              print("P438_SOURCE_HTTP_403: no fresh predecessor observation")
+              status = "SOURCE_HTTP_403"
+          else:
+              if not result.is_file() or result.stat().st_size == 0:
+                  raise RuntimeError("P438 did not produce an observation")
+              status = "OBSERVED"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"status={status}\n")
+          PY
       - uses: actions/upload-artifact@v4
+        if: steps.observer.outputs.status == 'OBSERVED'
         with:
           name: forward-score-input-p438-semiconductor
           path: research/artifacts/p438_semiconductor_forward_mtd_r1.json
@@ -149,12 +180,19 @@ jobs:
   p249-p266:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      core_sha256: ${{ steps.core-digest.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.11'}
       - run: python -m pip install --disable-pip-version-check numpy==1.26.4 pandas==2.2.3 yfinance==0.2.65 pandas_market_calendars==5.5.0 exchange_calendars==4.13.2
       - run: python research/forward_p249_p266_shadow_r1.py
+      - id: core-digest
+        run: |
+          set -euo pipefail
+          digest=$(sha256sum artifacts/forward_p249_p266_shadow_r1.json)
+          echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: forward-score-input-p249-p266
@@ -163,6 +201,7 @@ jobs:
           retention-days: 90
 
   p558:
+    needs: p249-p266
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -170,7 +209,16 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: '3.11'}
       - run: python -m pip install --disable-pip-version-check numpy==2.3.2 pandas==2.3.2 yfinance==0.2.65 pandas_market_calendars==5.5.0 exchange_calendars==4.13.2
-      - run: python research/forward_p558_current_core_shadow_r1.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: forward-score-input-p249-p266
+          path: ${{ runner.temp }}/same-run-core
+      - env:
+          EXPECTED_CORE_SHA256: ${{ needs.p249-p266.outputs.core_sha256 }}
+        run: >
+          python research/forward_p558_current_core_shadow_r1.py
+          --same-run-core "$RUNNER_TEMP/same-run-core/forward_p249_p266_shadow_r1.json"
+          --expected-core-sha256 "$EXPECTED_CORE_SHA256"
       - uses: actions/upload-artifact@v4
         with:
           name: forward-score-input-p558
@@ -179,6 +227,7 @@ jobs:
           retention-days: 90
 
   senior-clo:
+    needs: p249-p266
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -186,7 +235,16 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: '3.11'}
       - run: python -m pip install --disable-pip-version-check numpy==2.3.2 pandas==2.3.2 yfinance==0.2.65 pandas_market_calendars==5.5.0 exchange_calendars==4.13.2
-      - run: python research/forward_senior_clo_current_core_shadow_r1.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: forward-score-input-p249-p266
+          path: ${{ runner.temp }}/same-run-core
+      - env:
+          EXPECTED_CORE_SHA256: ${{ needs.p249-p266.outputs.core_sha256 }}
+        run: >
+          python research/forward_senior_clo_current_core_shadow_r1.py
+          --same-run-core "$RUNNER_TEMP/same-run-core/forward_p249_p266_shadow_r1.json"
+          --expected-core-sha256 "$EXPECTED_CORE_SHA256"
       - uses: actions/upload-artifact@v4
         with:
           name: forward-score-input-senior-clo
@@ -261,6 +319,23 @@ jobs:
             --prior score-inputs/prior-current/forward_prospective_cohort_ledger_r1.json \
             --output score-inputs/prospective-current/forward_prospective_cohort_ledger_r1.json
       - run: python research/forward_market_scoreboard_r1.py --input-root score-inputs --output artifacts/forward_market_scoreboard_r1.json
+      - name: Record the P438 source result without substituting stale data
+        env:
+          P438_STATUS: ${{ needs.p438-semiconductor.outputs.status }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          p = Path("artifacts/forward_market_scoreboard_r1.json")
+          score = json.loads(p.read_text())
+          status = os.environ["P438_STATUS"]
+          present = score["coverage"]["predecessor_forward_identities"]["P438_SEMICONDUCTOR_FORWARD_MTD_R1"]
+          if status not in {"OBSERVED", "SOURCE_HTTP_403"} or present is not (status == "OBSERVED"):
+              raise RuntimeError("P438 status and report input disagree")
+          score["freshness"]["p438_predecessor_source_status"] = status
+          p.write_text(json.dumps(score, indent=2, sort_keys=True, allow_nan=False) + "\n")
+          PY
       - name: Freeze same-session allocator baseline before observer-only enrichment
         run: cp artifacts/forward_market_scoreboard_r1.json artifacts/forward_market_scoreboard_allocator_baseline_r1.json
       - name: Add forward challenger observers without allocation authority
@@ -525,6 +600,20 @@ jobs:
             exit 0
           fi
           test "$guard_rc" -eq 0
+          # Use the same exact accepted-prefix rule as the standalone publisher.
+          # An independent fresh-price rebuild must not rewrite accepted history.
+          p249_publish=false
+          if python -c 'import json,sys; from research.forward_p249_p266_shadow_r1 import current_publication_admitted; sys.exit(0 if current_publication_admitted(json.load(open(sys.argv[1]))) else 10)' "$p249"; then
+            test -f research/current/forward_p249_p266_shadow_r1.json
+            python research/p249_forward_prefix_integrity_r1.py \
+              --prior research/current/forward_p249_p266_shadow_r1.json \
+              --current "$p249"
+            p249_publish=true
+          else
+            p249_admission_rc=$?
+            test "$p249_admission_rc" -eq 10 || exit "$p249_admission_rc"
+            echo "P249_ECONOMIC_CURRENT_HELD_UNADMITTED=1"
+          fi
           mkdir -p research/current
           cp "$scoreboard" research/current/forward_market_scoreboard_r1.json
           cp "$allocator" research/current/forward_deterministic_allocator_r1.json
@@ -539,14 +628,8 @@ jobs:
           fi
           cp "$scoreboard" "$history_dir/$session_date.json"
           cp "$allocator" "$history_dir/$session_date.allocator.json"
-          # Only the canonical standalone predicate may advance funded-NAV economic CURRENT.
-          # A gap remains visible in the fresh scoreboard lane but retains the last stable P249 CURRENT.
-          if python -c 'import json,sys; from research.forward_p249_p266_shadow_r1 import current_publication_admitted; sys.exit(0 if current_publication_admitted(json.load(open(sys.argv[1]))) else 10)' "$p249"; then
+          if test "$p249_publish" = true; then
             cp "$p249" research/current/forward_p249_p266_shadow_r1.json
-          else
-            p249_admission_rc=$?
-            test "$p249_admission_rc" -eq 10 || exit "$p249_admission_rc"
-            echo "P249_ECONOMIC_CURRENT_HELD_UNADMITTED=1"
           fi
           cp "$p558" research/current/forward_p558_current_core_shadow_r1.json
           cp "$clo" research/current/forward_senior_clo_current_core_shadow_r1.json
@@ -568,3 +651,4 @@ jobs:
           fi
           git commit -m 'Forward: publish coherent current observer bundle'
           git push origin HEAD:main
+

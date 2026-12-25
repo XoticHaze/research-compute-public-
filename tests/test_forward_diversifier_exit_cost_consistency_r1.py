@@ -43,7 +43,9 @@ class FundedDiversifierComparatorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             inp, out = Path(root) / "core.json", Path(root) / "out.json"
             inp.write_text(json.dumps(core))
-            with mock.patch.object(module.runpy, "run_path", return_value={}), \
+            # Exercise the publishers\' direct no-argument entry without inheriting unittest CLI flags.
+            with mock.patch.object(sys, "argv", [module_name]), \
+                 mock.patch.object(module.runpy, "run_path", return_value={}), \
                  mock.patch.object(module, "LEGACY_ARTIFACT", inp), \
                  mock.patch.object(module, "OUTPUT", out), \
                  mock.patch.object(module.yf, "download", return_value=prices):
@@ -91,3 +93,4 @@ class FundedDiversifierComparatorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
