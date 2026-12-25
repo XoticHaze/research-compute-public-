@@ -1,11 +1,11 @@
 {
-  "active_version_fingerprint_sha256": "f04b59465586d5f09b48487b7ce78bc7d406ecf4586d37e53e94054cd012058a",
-  "active_version_id": "1dea69ad-12d5-4e72-8402-61f4b222e20b",
+  "active_version_fingerprint_sha256": "d7126882edb8e0aa0d48121bf2f6caa899ae7f2bc3e82d458735105ce44204a2",
+  "active_version_id": "27592625-6522-4c95-b377-a3806105ec4a",
   "exact_active_bundle_match": true,
   "mutation_performed": false,
   "private_source_metadata_included": false,
   "readback_result": "current_marker_pass",
-  "run_id": "51044010031",
+  "run_id": "51706482448",
   "schema": "fleet_authority.opaque_source_readback_receipt.v1",
   "token_values_included": false
 }
