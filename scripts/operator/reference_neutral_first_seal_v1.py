@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -113,23 +114,34 @@ def run(argv: list[str], *, cwd: Path | None = None, timeout: int = 50) -> str:
     return cp.stdout
 
 
-def wrangler() -> str:
+def cli_args(executable: str | tuple[str, ...], *args: str) -> list[str]:
+    return [*(executable if isinstance(executable, tuple) else (executable,)), *args]
+
+
+def wrangler(*, read_only: bool = False) -> str | tuple[str, ...]:
     require(all(not os.environ.get(k) for k in
                 ('CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_API_KEY', 'CLOUDFLARE_EMAIL')),
             'AMBIENT_BEARER_OVERRIDE_REFUSED')
     require(os.environ.get('CLOUDFLARE_ACCOUNT_ID') == ACCOUNT,
             'NEUTRAL_ACCOUNT_ENV_NOT_SELECTED')
-    executable = shutil.which('wrangler')
+    executable: str | tuple[str, ...] | None = shutil.which('wrangler')
+    if not executable and read_only and sys.platform == 'win32':
+        # Reuse the already authenticated Windows npm/Wrangler session. Never
+        # download/install a package, use a shell, accept a caller-selected
+        # command, or extend this fallback to the protected deploy operation.
+        npx = shutil.which('npx.cmd')
+        if npx:
+            executable = (npx, '--no-install', 'wrangler@4.135.0')
     require(bool(executable), 'WRANGLER_NOT_INSTALLED_IN_AUTHENTICATED_SESSION')
-    require(re.search(r'\b4\.135\.0\b', run([executable, '--version'], timeout=15)) is not None,
+    require(re.search(r'\b4\.135\.0\b', run(cli_args(executable, '--version'), timeout=15)) is not None,
             'WRANGLER_VERSION_NOT_PINNED_4_135_0')
-    require(ACCOUNT in run([executable, 'whoami'], timeout=35),
+    require(ACCOUNT in run(cli_args(executable, 'whoami'), timeout=35),
             'INDEPENDENT_NEUTRAL_OAUTH_UNVERIFIED')
     return executable
 
 
-def deployment_status(executable: str) -> str:
-    raw = run([executable, 'deployments', 'status', '--json', '--name', WORKER])
+def deployment_status(executable: str | tuple[str, ...]) -> str:
+    raw = run(cli_args(executable, 'deployments', 'status', '--json', '--name', WORKER))
     try:
         doc = json.loads(raw)
         if isinstance(doc, dict) and isinstance(doc.get('deployment'), dict):
@@ -146,8 +158,8 @@ def deployment_status(executable: str) -> str:
         raise Held('ACTIVE_DEPLOYMENT_JSON_UNKNOWN') from None
 
 
-def live_bindings(executable: str, version: str) -> dict:
-    raw = run([executable, 'versions', 'view', version, '--json', '--name', WORKER])
+def live_bindings(executable: str | tuple[str, ...], version: str) -> dict:
+    raw = run(cli_args(executable, 'versions', 'view', version, '--json', '--name', WORKER))
     try:
         doc = json.loads(raw)
         for parent in (doc, doc.get('version', {}), doc.get('resources', {})):
@@ -163,7 +175,7 @@ def live_bindings(executable: str, version: str) -> dict:
     raise Held('VERSION_BINDING_READBACK_UNAVAILABLE')
 
 
-def preflight(executable: str, expected_active: str) -> tuple[str, dict]:
+def preflight(executable: str | tuple[str, ...], expected_active: str) -> tuple[str, dict]:
     active = deployment_status(executable)
     require(active == expected_active, 'ACTIVE_VERSION_RACED_OR_CHANGED')
     bindings = live_bindings(executable, active)
@@ -217,6 +229,10 @@ def public_proof() -> dict:
                     result['broker_public_key_id'] = key_id
         except Held:
             raise
+        except HTTPError as exc:
+            # A real 503 from the existing broker is different from a local
+            # transport failure. Record only the code, never the response body.
+            result[name + '_http'] = exc.code
         except Exception:
             result[name + '_http'] = 'UNAVAILABLE'
     return result
@@ -234,7 +250,7 @@ def main() -> int:
     print('CC809_EXPORTS_LIFECYCLE=REQUIRES_ATOMIC_WRANGLER_DEPLOY', flush=True)
     if args.operation == 'source':
         return 0
-    binary = wrangler()
+    binary = wrangler(read_only=args.operation in ('inspect', 'verify'))
     if args.operation == 'verify':
         active = deployment_status(binary)
         evidence = public_proof()
@@ -243,15 +259,25 @@ def main() -> int:
             print('CC809_' + k.upper() + '=' + str(value))
         return 0 if (evidence.get('health_http') == 200
                      and evidence.get('key_http') == 200) else 2
-    require(args.expected_active_version and UUID.fullmatch(args.expected_active_version)
-            is not None, 'EXACT_OBSERVED_ACTIVE_VERSION_REQUIRED')
-    active, ledger = preflight(binary, args.expected_active_version)
+    expected = args.expected_active_version
+    if args.operation == 'inspect' and expected is None:
+        # Discovery is read-only and followed by an independent version recheck
+        # in preflight. Deploy STILL requires an explicit, observed predecessor.
+        expected = deployment_status(binary)
+    require(expected and UUID.fullmatch(expected) is not None,
+            'EXACT_OBSERVED_ACTIVE_VERSION_REQUIRED')
+    active, ledger = preflight(binary, expected)
     print('CC809_NEUTRAL_ACTIVE_VERSION=' + active)
     print('CC809_BASELINE_GRANT_LEDGER=OBSERVED')
     if args.operation == 'inspect':
         print('CC809_CLOUDFLARE_MUTATION=NONE')
         print('CC809_CREDENTIAL_NEUTRAL_WRITE_DENY=REQUIRES_INDEPENDENT_REVIEW')
+        for k, value in public_proof().items():
+            print('CC809_' + k.upper() + '=' + str(value))
+        require(deployment_status(binary) == active,
+                'ACTIVE_VERSION_RACED_OR_CHANGED')
         return 0
+    require(isinstance(binary, str), 'DIRECT_WRANGLER_REQUIRED_FOR_DEPLOY')
     require(args.authority_public_file is not None,
             'INDEPENDENT_AUTHORITY_PUBLIC_FILE_REQUIRED')
     public, key_id = authority_public(args.authority_public_file)
