@@ -1,6 +1,7 @@
 {
   "schema": "mmibkr.operator_snapshot_read_bridge_request.v1",
-  "request_id": "dot-snapshot-20261225020630783237",
-  "recipient_b64": "kRiXOxZclBNA+ofG/u1frF5eiRFE8sO1hCUVcvkXvnI=",
-  "recipient_key_id": "sha256:c6eb60b5873895e0e35a82b9dca068fbefdd71eb9060dbb38708f4258cb87a94"
+  "request_id": "dot-promotion-census-20261225020946004835",
+  "recipient_b64": "4riG/7+Nfw/3njDUFoP+dTgCe4XA3PeDV6Gfta9wtj4=",
+  "recipient_key_id": "sha256:d43e4961ee4a1563c98f5210f069723e4f9f89791d14069438493b84334642c8",
+  "read_scope": "promotion_census"
 }
