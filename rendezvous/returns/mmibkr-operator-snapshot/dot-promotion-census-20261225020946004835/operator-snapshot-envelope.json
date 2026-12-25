@@ -1,0 +1,21 @@
+{
+  "broker_mutation_authority": false,
+  "chunks": [
+    {
+      "chars": 1884,
+      "local_name": "operator-snapshot-000.txt",
+      "path": "rendezvous/returns/mmibkr-operator-snapshot/dot-promotion-census-20261225020946004835/operator-snapshot-000.txt",
+      "sha256": "0843af81044dc827b6f19f1de7e137293dde01abd60be013525bda27029a5e6a"
+    }
+  ],
+  "ciphertext_sha256": "1b0cde192b996741257a1d9fbecdb1a4ad74fbd5230dccaf786926d9eb3b3469",
+  "generated_at_utc": "2026-12-25T02:10:25.799545Z",
+  "live_execution_allowed": false,
+  "nonce_b64": "hRLCUT1UC8ierQIU",
+  "plaintext_published": false,
+  "plaintext_sha256": "2e6eef6d1ec13b7c49c734d3e2f7604d220c4c3904cc71e852fcc43a7c98d5d0",
+  "recipient_key_id": "sha256:d43e4961ee4a1563c98f5210f069723e4f9f89791d14069438493b84334642c8",
+  "request_id": "dot-promotion-census-20261225020946004835",
+  "schema": "mmibkr.promotion_census_encrypted_return_x25519.v1",
+  "sender_public_b64": "FbprYTBy3Tr3fpbLNEjzKw2ROqzEDf/CbU969GV8/mU="
+}
