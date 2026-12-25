@@ -5,6 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
 import unittest
 
 from cryptography.hazmat.primitives import hashes, serialization
@@ -16,6 +18,8 @@ from scripts.mmibkr_operator_snapshot_read_bridge_v1 import (
     ENVELOPE_SCHEMA,
     INFO,
     PAYLOAD_SCHEMA,
+    PROMOTION_ENVELOPE_SCHEMA, PROMOTION_PAYLOAD_SCHEMA,
+    READ_ENDPOINTS, read_scope, validate_promotion_census,
     encrypt_machine_read,
 )
 
@@ -137,6 +141,115 @@ class OperatorSnapshotReadBridgeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with self.assertRaisesRegex(RuntimeError, "reader workflow mismatch"):
                 encrypt_machine_read(machine, request, output_dir=td)
+
+
+class PromotionCensusReviewTests(unittest.TestCase):
+    def machine(self):
+        return {"ok": True, "schema": "mmibkr.promotion_review_machine_read.v1",
+                "candidate_snapshot_generated_at_utc": "2026-09-22T21:24:00Z",
+                "candidates": [{"candidate_id": "fixture:one", "candidate_kind": "strategy",
+                                "candidate_digest": "a"*64, "evidence_digest": "b"*40,
+                                "source": "AUTOTUNER", "current_stage": "RESEARCH",
+                                "proposed_stage": "ARENA", "review_ready": False,
+                                "private_note": "must-not-be-returned"}],
+                "decisions": [{"operator": {"identity_sha256": "c"*64}, "operator_note": "not returned"}],
+                "broker_mutation_authority": False, "selected_runtime_write": False,
+                "live_execution_allowed": False}
+
+    def request(self):
+        private, req = _request()
+        req["read_scope"] = "promotion_census"
+        return private, req
+
+    def encrypt(self, machine, request, path):
+        return encrypt_machine_read(machine, request, output_dir=path,
+                                    observed_run_id="1234", observed_workflow_sha="d"*40)
+
+    def test_scope_is_exact_and_legacy_default(self):
+        _, req = _request()
+        self.assertEqual(read_scope(req), "operator_snapshot")
+        self.assertEqual(READ_ENDPOINTS[read_scope(req)], "/v1/operator-snapshot-read")
+        _, req = self.request()
+        self.assertEqual(READ_ENDPOINTS[read_scope(req)], "/v1/promotion-review-read")
+        for change in ({"read_scope": "/api/promotion-review/decision"}, {"read_scope": None},
+                       {"read_scope": "https://example.com"}, {"path": "/v1/other"}):
+            with self.assertRaises(RuntimeError):
+                read_scope({**req, **change})
+
+    def test_cli_prints_only_fixed_endpoint_and_rejects_path(self):
+        _, req = self.request()
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "request.json"
+            p.write_text(json.dumps(req))
+            cmd = [sys.executable, "scripts/mmibkr_operator_snapshot_read_bridge_v1.py", "--request", str(p), "--print-endpoint"]
+            result = subprocess.run(cmd, check=True, capture_output=True, text=True)
+            self.assertEqual(result.stdout.strip(), "/v1/promotion-review-read")
+            p.write_text(json.dumps({**req, "path": "/api/promotion-review/decision"}))
+            denied = subprocess.run(cmd, check=False, capture_output=True, text=True)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertEqual(denied.stdout, "")
+
+    def test_promotion_census_roundtrip_distinct_schema(self):
+        private, req = self.request()
+        with tempfile.TemporaryDirectory() as td:
+            env = self.encrypt(self.machine(), req, td)
+            self.assertEqual(env["schema"], PROMOTION_ENVELOPE_SCHEMA)
+            ciphertext = base64.b64decode("".join((Path(td)/x["local_name"]).read_text() for x in env["chunks"]), validate=True)
+            self.assertEqual(hashlib.sha256(ciphertext).hexdigest(),env["ciphertext_sha256"])
+            aad=json.dumps({"schema": PROMOTION_ENVELOPE_SCHEMA,"request_id":req["request_id"],
+                            "recipient_key_id":req["recipient_key_id"]}, sort_keys=True,separators=(",",":")).encode()
+            shared=private.exchange(x25519.X25519PublicKey.from_public_bytes(base64.b64decode(env["sender_public_b64"])))
+            key=HKDF(algorithm=hashes.SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=INFO).derive(shared)
+            raw=ChaCha20Poly1305(key).decrypt(base64.b64decode(env["nonce_b64"]),ciphertext,aad)
+            self.assertEqual(hashlib.sha256(raw).hexdigest(),env["plaintext_sha256"])
+            payload=json.loads(raw)
+            self.assertEqual(payload["schema"], PROMOTION_PAYLOAD_SCHEMA)
+            self.assertEqual(payload["source"]["bridge_run_id"],"1234")
+            self.assertEqual(payload["source"]["endpoint"],"/v1/promotion-review-read")
+            self.assertEqual(payload["promotion_census"]["candidate_count"],1)
+            self.assertEqual(payload["promotion_census"]["stage_counts"]["RESEARCH"],1)
+            self.assertEqual(payload["promotion_census"]["decision_record_count"],1)
+            self.assertIsNone(payload["promotion_census"]["completed_trade_count"])
+            self.assertFalse(payload["promotion_census"]["producer_identity_independently_verified"])
+            self.assertNotIn("operator_note",raw.decode())
+            self.assertNotIn("identity_sha256",raw.decode())
+            self.assertNotIn("private_note",raw.decode())
+            self.assertFalse(payload["selected_runtime_write"])
+            with self.assertRaises(Exception):
+                ChaCha20Poly1305(key).decrypt(base64.b64decode(env["nonce_b64"]),ciphertext,aad.replace(PROMOTION_ENVELOPE_SCHEMA.encode(), ENVELOPE_SCHEMA.encode()))
+
+    def test_no_missing_state_as_zero(self):
+        m=self.machine()
+        m["candidates"]=[]
+        self.assertEqual(validate_promotion_census(m)["candidate_count"],0)
+        m["candidate_snapshot_generated_at_utc"]=None
+        with self.assertRaisesRegex(RuntimeError,"generation"):
+            validate_promotion_census(m)
+        for change in ({"ok":False},{"candidate_snapshot_generated_at_utc":"2099-01-01T00:00:00Z"},
+                       {"candidates":None},{"decisions":None}):
+            with self.assertRaises(RuntimeError):
+                validate_promotion_census({**self.machine(),**change})
+
+    def test_forbidden_mutation_and_wrong_schema(self):
+        _, req=self.request()
+        with tempfile.TemporaryDirectory() as td:
+            for key in ("broker_mutation_authority","live_execution_allowed","selected_runtime_write"):
+                with self.assertRaises(RuntimeError):
+                    self.encrypt({**self.machine(),key:True},req,td)
+            with self.assertRaises(RuntimeError):
+                self.encrypt(_machine_read(),req,td)
+            with self.assertRaises(RuntimeError):
+                encrypt_machine_read(self.machine(),req,output_dir=td)
+
+    def test_candidate_identity_and_stage_rejection(self):
+        for changes in ({"candidate_digest":"unknown"},{"source":"?"},{"current_stage":"ARENA"},
+                        {"review_ready":"true"},{"proposed_stage":"LIVE_ELIGIBLE"}):
+            m=self.machine();m["candidates"][0].update(changes)
+            with self.assertRaises(RuntimeError):
+                validate_promotion_census(m)
+        m=self.machine();m["candidates"].append(dict(m["candidates"][0]))
+        with self.assertRaisesRegex(RuntimeError,"identity"):
+            validate_promotion_census(m)
 
 
 if __name__ == "__main__":
