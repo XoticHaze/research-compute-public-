@@ -105,13 +105,18 @@ def authority_public(path: Path) -> tuple[str, str]:
 
 def run(argv: list[str], *, cwd: Path | None = None, timeout: int = 50) -> str:
     try:
-        cp = subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
+        # Wrangler emits UTF-8 even when Windows Python uses a legacy locale.
+        # Decode only the bounded stdout in this thread; never log stderr.
+        cp = subprocess.run(argv, cwd=cwd, capture_output=True,
                             stdin=subprocess.DEVNULL, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired):
         raise Held('NEUTRAL_CLI_UNAVAILABLE') from None
-    require(cp.returncode == 0 and len(cp.stdout) < 100000,
-            'NEUTRAL_CLI_FAILED')
-    return cp.stdout
+    require(cp.returncode == 0 and isinstance(cp.stdout, bytes)
+            and len(cp.stdout) < 100000, 'NEUTRAL_CLI_FAILED')
+    try:
+        return cp.stdout.decode('utf-8')
+    except UnicodeDecodeError:
+        raise Held('NEUTRAL_CLI_OUTPUT_NOT_UTF8') from None
 
 
 def cli_args(executable: str | tuple[str, ...], *args: str) -> list[str]:
