@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from contextlib import redirect_stdout
+from io import StringIO
+from urllib.error import HTTPError
+from unittest.mock import MagicMock, call, patch
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives import serialization
 from scripts.operator import reference_neutral_first_seal_v1 as deploy
@@ -105,6 +108,80 @@ class FirstSealContractTests(unittest.TestCase):
             with self.assertRaisesRegex(deploy.Held, 'NEUTRAL_ACCOUNT_ENV_NOT_SELECTED'):
                 deploy.wrangler()
 
+
+    def test_windows_readonly_uses_cached_exact_npx_and_existing_neutral_oauth(self):
+        prefix = ('npx.cmd', '--no-install', 'wrangler@4.135.0')
+        active = 'd0a7a738-739d-4570-84f5-549c711e58c3'
+        with patch.dict(deploy.os.environ, {'CLOUDFLARE_ACCOUNT_ID': deploy.ACCOUNT}, clear=True), \
+             patch.object(deploy.sys, 'platform', 'win32'), \
+             patch.object(deploy.shutil, 'which', side_effect=lambda name:
+                          'npx.cmd' if name == 'npx.cmd' else None), \
+             patch.object(deploy, 'run', side_effect=[
+                 '4.135.0', deploy.ACCOUNT,
+                 json.dumps({'versions': [{'version_id': active, 'percentage': 100}]})]) as run:
+            executable = deploy.wrangler(read_only=True)
+            self.assertEqual(executable, prefix)
+            self.assertEqual(deploy.deployment_status(executable), active)
+            self.assertEqual(run.call_args_list, [
+                call([*prefix, '--version'], timeout=15),
+                call([*prefix, 'whoami'], timeout=35),
+                call([*prefix, 'deployments', 'status', '--json', '--name', deploy.WORKER])])
+
+    def test_no_npx_for_deploy_or_ambient_bearer(self):
+        with patch.dict(deploy.os.environ, {'CLOUDFLARE_ACCOUNT_ID': deploy.ACCOUNT}, clear=True), \
+             patch.object(deploy.sys, 'platform', 'win32'), \
+             patch.object(deploy.shutil, 'which', side_effect=lambda name:
+                          'npx.cmd' if name == 'npx.cmd' else None), \
+             patch.object(deploy, 'run') as run:
+            with self.assertRaisesRegex(deploy.Held, 'WRANGLER_NOT_INSTALLED'):
+                deploy.wrangler()
+            deploy.os.environ['CLOUDFLARE_API_TOKEN'] = 'synthetic'
+            with self.assertRaisesRegex(deploy.Held, 'AMBIENT_BEARER_OVERRIDE_REFUSED'):
+                deploy.wrangler(read_only=True)
+            run.assert_not_called()
+
+    def test_inspect_discovers_then_rechecks_and_never_deploys(self):
+        active = 'd0a7a738-739d-4570-84f5-549c711e58c3'
+        cli = ('npx.cmd', '--no-install', 'wrangler@4.135.0')
+        output = StringIO()
+        with patch.object(deploy.sys, 'argv', ['helper', 'inspect']), \
+             patch.object(deploy, 'exact_source', return_value=({}, 'a'*64)), \
+             patch.object(deploy, 'wrangler', return_value=cli) as wrangler, \
+             patch.object(deploy, 'deployment_status', side_effect=[active, active]) as status, \
+             patch.object(deploy, 'preflight', return_value=(active, {})) as preflight, \
+             patch.object(deploy, 'public_proof', return_value={'health_http': 200, 'key_http': 503}), \
+             patch.object(deploy, 'approval') as approve, \
+             patch.object(deploy.subprocess, 'run') as run, redirect_stdout(output):
+            self.assertEqual(deploy.main(), 0)
+        wrangler.assert_called_once_with(read_only=True)
+        preflight.assert_called_once_with(cli, active)
+        self.assertEqual(status.call_args_list, [call(cli), call(cli)])
+        run.assert_not_called()
+        approve.assert_not_called()
+        self.assertIn('CC809_KEY_HTTP=503', output.getvalue())
+        self.assertIn('CC809_CREDENTIAL_NEUTRAL_WRITE_DENY=REQUIRES_INDEPENDENT_REVIEW', output.getvalue())
+
+    def test_deploy_still_requires_explicit_predecessor(self):
+        with patch.object(deploy.sys, 'argv', ['helper', 'deploy']), \
+             patch.object(deploy, 'exact_source', return_value=({}, 'a'*64)), \
+             patch.object(deploy, 'wrangler', return_value='wrangler') as wrangler, \
+             patch.object(deploy, 'deployment_status') as status, \
+             patch.object(deploy, 'approval') as approve, redirect_stdout(StringIO()):
+            with self.assertRaisesRegex(deploy.Held, 'EXACT_OBSERVED_ACTIVE_VERSION_REQUIRED'):
+                deploy.main()
+        wrangler.assert_called_once_with(read_only=False)
+        status.assert_not_called()
+        approve.assert_not_called()
+
+    def test_public_probe_distinguishes_http_503_from_unavailable(self):
+        response = MagicMock()
+        response.__enter__.return_value.status = 200
+        response.__enter__.return_value.read.return_value = b'{"ok":true}'
+        denied = HTTPError(deploy.PUBLIC_BASE + '/v1/public-key', 503, 'unavailable', {}, None)
+        with patch.object(deploy, 'urlopen', side_effect=[response, denied]):
+            self.assertEqual(deploy.public_proof(), {'health_http': 200, 'key_http': 503})
+        with patch.object(deploy, 'urlopen', side_effect=OSError):
+            self.assertEqual(deploy.public_proof(), {'health_http': 'UNAVAILABLE', 'key_http': 'UNAVAILABLE'})
 
 if __name__ == '__main__':
     unittest.main()
