@@ -1,0 +1,45 @@
+{
+  "broker_mutation_authority": false,
+  "chunks": [
+    {
+      "chars": 8000,
+      "local_name": "operator-snapshot-000.txt",
+      "path": "rendezvous/returns/mmibkr-operator-snapshot/dot-snapshot-20261225020630783237/operator-snapshot-000.txt",
+      "sha256": "0945de988ff0a5623296e75988c77c04545fc7c0ea82b20a7ee91266e0d55912"
+    },
+    {
+      "chars": 8000,
+      "local_name": "operator-snapshot-001.txt",
+      "path": "rendezvous/returns/mmibkr-operator-snapshot/dot-snapshot-20261225020630783237/operator-snapshot-001.txt",
+      "sha256": "f51daef383745a8b91fc25e53caa921cbdf5e138627149523f8f6d401c10f9e0"
+    },
+    {
+      "chars": 8000,
+      "local_name": "operator-snapshot-002.txt",
+      "path": "rendezvous/returns/mmibkr-operator-snapshot/dot-snapshot-20261225020630783237/operator-snapshot-002.txt",
+      "sha256": "0457c1f480dc5b11fc529cb6c9abad941893f038beda6b357f8bc60fae4a547d"
+    },
+    {
+      "chars": 8000,
+      "local_name": "operator-snapshot-003.txt",
+      "path": "rendezvous/returns/mmibkr-operator-snapshot/dot-snapshot-20261225020630783237/operator-snapshot-003.txt",
+      "sha256": "db20371ce32bd7b91bf4dc2903344a37153d012e6c8f38e3897812a09c42a7bf"
+    },
+    {
+      "chars": 896,
+      "local_name": "operator-snapshot-004.txt",
+      "path": "rendezvous/returns/mmibkr-operator-snapshot/dot-snapshot-20261225020630783237/operator-snapshot-004.txt",
+      "sha256": "833271465645f3c425815c117bd3524f8774207c3045b07641fac1a383dd16eb"
+    }
+  ],
+  "ciphertext_sha256": "c9c24febf6c068ca9ffd2f53213d94bba44b0ba6c688a7473de92a4a36cd09f7",
+  "generated_at_utc": "2026-12-25T02:07:11.145363Z",
+  "live_execution_allowed": false,
+  "nonce_b64": "vhZ65c3bKnXXERiZ",
+  "plaintext_published": false,
+  "plaintext_sha256": "08caa8aee947fe9d6e9924bdd13dd1ac6f7997c507362677127f77b13c21d2b6",
+  "recipient_key_id": "sha256:c6eb60b5873895e0e35a82b9dca068fbefdd71eb9060dbb38708f4258cb87a94",
+  "request_id": "dot-snapshot-20261225020630783237",
+  "schema": "mmibkr.operator_snapshot_encrypted_return_x25519.v1",
+  "sender_public_b64": "GSH7dWKwbpAu1wgrDCn+/KUT5hLacPy++/KBS9wLhEg="
+}
