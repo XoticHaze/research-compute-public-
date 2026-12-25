@@ -91,6 +91,27 @@ def checkpoint_receipt_origin_admitted(
     return all(receipt.get(key) is False for key in _PAPER_FALSE_FIELDS)
 
 
+def checkpoint_cache_inventory_admitted(node: Any, expected_key: str) -> bool:
+    """Metadata-only presence guard; restore still verifies exact digest/continuity."""
+    if not isinstance(node, Mapping):
+        return False
+    rows = node.get("actions_caches")
+    count = node.get("total_count")
+    # API key search is prefix based; refuse truncated/ambiguous inventories.
+    if type(count) is not int or not isinstance(rows, list) or count != len(rows):
+        return False
+    matches = [row for row in rows if isinstance(row, Mapping)
+               and row.get("key") == expected_key
+               and row.get("ref") == "refs/heads/main"]
+    if len(matches) != 1:
+        return False
+    row = matches[0]
+    version = row.get("version")
+    return (isinstance(version, str) and len(version) == 64
+            and all(ch in "0123456789abcdef" for ch in version)
+            and type(row.get("size_in_bytes")) is int and row["size_in_bytes"] > 0)
+
+
 def _verified_broker_dependency_failure(run: Mapping[str, Any], jobs: Any) -> bool:
     """Require GitHub job/step evidence of the actual broker dependency failure.
 
