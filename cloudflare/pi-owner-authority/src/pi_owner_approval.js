@@ -7,6 +7,7 @@ const DOMAINS = Object.freeze({
   replace: 'commandcenter.pi.bot_replace_approval.v1\u0000',
   root_release: 'commandcenter.pi.release_request_approval.v1\u0000',
   rejoin: 'commandcenter.pi.bot_rejoin_approval.v1\u0000',
+  node_reboot: 'commandcenter.pi.node_reboot_approval.v1\u0000',
   history_storage: 'commandcenter.pi.history_storage_approval.v1\u0000',
   history_archive: 'commandcenter.pi.history_archive.enrollment_grant.v1\u0000',
 });
@@ -117,7 +118,7 @@ function time(value) {
   return result;
 }
 export async function validatePiOwnerApproval(kind, approval, request, now = Date.now()) {
-  if (!Object.hasOwn(DOMAINS, kind)) throw new Error('pi_owner_operation_unknown');
+  if (!['bootstrap','replace'].includes(kind)) throw new Error('pi_owner_operation_unknown');
   strictFields(approval, kind === 'bootstrap' ? B_FIELDS : R_FIELDS);
   strictFields(request, kind === 'bootstrap' ? B_REQUEST : [...BASE_REQUEST, 'expected_active_source_sha', 'expected_active_image_ref', 'runtime_mode']);
   if (approval.schema !== 'commandcenter.pi.bot_' + (kind === 'bootstrap' ? 'owner_bootstrap' : 'replace') + '_approval.v1'
@@ -535,13 +536,15 @@ export class PiOwnerApprovalState {
                     || body.approve_exact_storage_consent !== true))
             || (body.kind === 'history_archive'
                 && (this.env.PI_OWNER_HISTORY_ARCHIVE_ENABLED !== '1'
-                    || body.approve_exact_archive_egress !== true))) {
+                    || body.approve_exact_archive_egress !== true))
+            || (body.kind === 'node_reboot' && (scheduled || this.env.PI_OWNER_NODE_REBOOT_ENABLED !== '1'
+                    || body.approve_exact_node_reboot !== true))) {
           throw new Error('pi_owner_protected_activation_incomplete');
         }
         const entry = await this.ctx.storage.get('pi_owner_key_v1');
         const enrolled = await this.ctx.storage.get('pi_owner_enrollment_v1');
         if (!entry || !enrolled || enrolled.key_sha256 !== entry.public_key_sha256
-            || (!scheduled && body.kind !== 'history_storage' && body.kind !== 'history_archive' && body.approve_exact_release !== true)
+            || (!scheduled && body.kind !== 'history_storage' && body.kind !== 'history_archive' && body.kind !== 'node_reboot' && body.approve_exact_release !== true)
             || !safeEq(String(this.env.PI_OWNER_ENROLLED_PUB_SHA256 || ''), entry.public_key_sha256)) {
           throw new Error('pi_owner_trust_anchor_not_activated');
         }
@@ -553,7 +556,9 @@ export class PiOwnerApprovalState {
               ? await validatePiHistoryStorageConsent(body.approval, body.request)
               : body.kind === 'history_archive'
                 ? await validatePiHistoryArchiveEnrollment(body.approval, body.request)
-                : await validatePiOwnerApproval(body.kind, body.approval, body.request);
+                : body.kind === 'node_reboot'
+                  ? await validatePiNodeRebootApproval(body.approval,body.request)
+                  : await validatePiOwnerApproval(body.kind, body.approval, body.request);
         const storageKey = 'pi_owner_issued_v1/' + accepted.request_id;
         const permitKey = permit ? 'pi_owner_scheduled_permit_v1/' + permit.permit_id : null;
         const previous = await this.ctx.storage.get(storageKey);
@@ -1007,4 +1012,81 @@ export async function readPiStorageConsentReceipt(env, requestId) {
     root_receipt_verified:true, maintenance_batch_verified:false,
     protected_release_verified:false,
   };
+}
+
+// Separate owner-only recovery reboot domain; no scheduled permit or generic command.
+const NODE_REBOOT_REQUEST = 'pi-node/node-reboot-request.json';
+const NODE_REBOOT_GRANT = 'pi-node/node-reboot-signed-approval.json';
+export async function unsignedNodeRebootGrant(request) {
+  strictFields(request,['schema','node_id','request_id','action','expected_release',
+    'expected_boot_identity','created_at','expires_at','reason']);
+  return {schema:'commandcenter.pi.node_reboot_approval.v1',node_id:'cc-pi4',
+    request_id:request.request_id,expected_release:request.expected_release,
+    expected_boot_identity:request.expected_boot_identity,
+    request_sha256:await shaHex(te.encode(canonicalPiJson(request))),expires_at:request.expires_at,
+    acknowledge_node_reboot:true,new_live_authority_granted:false};
+}
+export async function validatePiNodeRebootApproval(approval, request, now=Date.now()) {
+  const exact=await unsignedNodeRebootGrant(request);
+  strictFields(approval,Object.keys(exact));
+  if(request.schema!=='commandcenter.pi.node_reboot_request.v1'||request.node_id!=='cc-pi4'
+    ||request.action!=='pi.node.reboot'||request.reason!=='OWNER_APPROVED_RECOVERY_REBOOT'
+    ||typeof request.request_id!=='string'||!REQ.test(request.request_id)
+    ||typeof request.expected_release!=='string'||!/^r[0-9a-f]{12}$/.test(request.expected_release)
+    ||typeof request.expected_boot_identity!=='string'||! /^[0-9a-f]{16}$/.test(request.expected_boot_identity)
+    ||canonicalPiJson(approval)!==canonicalPiJson(exact))throw Error('pi_owner_node_reboot_identity_held');
+  const created=time(request.created_at),expires=time(request.expires_at);
+  if(created>now+120000||created>=expires||expires<=now||expires-created>600000)throw Error('pi_owner_node_reboot_not_fresh');
+  return {request_id:request.request_id,approval_hash:await shaHex(te.encode(canonicalPiJson(approval)))};
+}
+export async function readPiNodeRebootReceipt(env, requestId) {
+  if(typeof requestId!=='string'||!REQ.test(requestId))throw Error('pi_owner_node_reboot_id_held');
+  const token=String(env.PI_OWNER_QUEUE_GITHUB_TOKEN||'');
+  if(token.length<20)throw Error('pi_owner_queue_credential_missing');
+  const projected={schema:'commandcenter.pi.node_reboot_result_projection.v1',request_id:requestId,
+    status:'PENDING',root_receipt_verified:false,prepared_receipt_verified:false,boot_verified:false};
+  for(const [kind,path] of [['terminal','pi-node/node-reboot-results/'],['prepared','pi-node/node-reboot-prepared/']]){
+    const blob=await githubFile(token,path+requestId+'.json','pi-node-outbox');
+    if(!blob)continue;
+    if(te.encode(blob.text).length>4096)throw Error('pi_owner_node_reboot_receipt_oversize');
+    const doc=JSON.parse(blob.text);
+    if(doc?.schema!=='commandcenter.pi.node_reboot_result.v1'||doc.node_id!=='cc-pi4'||doc.request_id!==requestId
+      ||doc.replay_allowed!==false||!SHA64.test(doc.request_sha256||'')||!/^r[0-9a-f]{12}$/.test(doc.expected_release||'')
+      ||! /^[0-9a-f]{16}$/.test(doc.boot_before||'')||doc.new_live_authority_granted!==false
+      ||doc.broker_mutation_attempted!==false)throw Error('pi_owner_node_reboot_receipt_identity_held');
+    if(kind==='terminal'){
+      if(doc.action!=='pi.node.reboot'||!['passed','indeterminate'].includes(doc.status)
+        ||! /^[0-9a-f]{16}$/.test(doc.boot_after||'')||(doc.status==='passed'&&doc.boot_before===doc.boot_after))throw Error('pi_owner_node_reboot_terminal_held');
+      return {...projected,status:doc.status,root_receipt_verified:true,boot_verified:doc.status==='passed'&&doc.boot_before!==doc.boot_after,request_sha256:doc.request_sha256,
+        expected_release:doc.expected_release,boot_before:doc.boot_before,boot_after:doc.boot_after};
+    }
+    if(doc.action!=='pi.node.reboot.prepare'||doc.status!=='prepared'||doc.boot_after!==null)throw Error('pi_owner_node_reboot_prepared_held');
+    return {...projected,status:'PREPARED',prepared_receipt_verified:true,boot_before:doc.boot_before};
+  }
+  return projected;
+}
+export async function publishPiNodeRebootGrant(env,approval,request,signedGrant){
+  await validatePiNodeRebootApproval(approval,request);
+  strictFields(signedGrant,[...Object.keys(approval),'key_id','signature_b64']);
+  const unsigned={...signedGrant};delete unsigned.key_id;delete unsigned.signature_b64;
+  if(signedGrant.key_id!==KEY_ID||typeof signedGrant.signature_b64!=='string'||unb64(signedGrant.signature_b64).length!==64
+    ||canonicalPiJson(unsigned)!==canonicalPiJson(approval))throw Error('pi_owner_node_reboot_signed_grant_held');
+  const token=String(env.PI_OWNER_QUEUE_GITHUB_TOKEN||'');
+  if(token.length<20)throw Error('pi_owner_queue_credential_missing');
+  const priorReq=await githubFile(token,NODE_REBOOT_REQUEST),priorGrant=await githubFile(token,NODE_REBOOT_GRANT);
+  const sameReq=priorReq?.text===canonicalPiJson(request),sameGrant=priorGrant?.text===canonicalPiJson(signedGrant);
+  if(sameReq&&!sameGrant)throw Error('pi_owner_node_reboot_grant_missing');
+  if(!sameReq&&priorReq){
+    const old=JSON.parse(priorReq.text);
+    const terminal=await readPiNodeRebootReceipt(env,old.request_id);
+    if(!terminal.root_receipt_verified||terminal.request_sha256!==await shaHex(te.encode(canonicalPiJson(old)))
+      ||terminal.boot_before!==old.expected_boot_identity||terminal.expected_release!==old.expected_release)throw Error('pi_owner_node_reboot_prior_terminal_held');
+  }
+  if ((!sameReq&&!queueSlotFree(priorReq,request.request_id,Date.now()))||(!sameGrant&&!queueSlotFree(priorGrant,request.request_id,Date.now()))
+    ||(!priorReq&&priorGrant&&!sameGrant))throw Error('pi_owner_node_reboot_queue_occupied');
+  const grantSha=sameGrant?priorGrant.sha:await githubPut(token,NODE_REBOOT_GRANT,signedGrant,priorGrant);
+  if(Date.parse(request.expires_at)<=Date.now())throw Error('pi_owner_node_reboot_not_fresh');
+  const requestSha=sameReq?priorReq.sha:await githubPut(token,NODE_REBOOT_REQUEST,request,priorReq);
+  return {schema:'commandcenter.pi.owner_node_reboot_dispatched.v1',action:'pi.node.reboot',request_id:request.request_id,
+    branch:QUEUE_REF,signed_grant_blob_sha:grantSha,request_blob_sha:requestSha,root_receipt_verified:false,boot_verified:false};
 }

@@ -9,6 +9,7 @@ import {
   canonicalPiJson,
   validatePiCloudRootReleaseApproval,
   validatePiCloudBotRejoinApproval,
+  unsignedNodeRebootGrant, validatePiNodeRebootApproval, publishPiNodeRebootGrant, readPiNodeRebootReceipt,
   validatePiHistoryStorageConsent,
   validatePiHistoryArchiveEnrollment, unsignedHistoryArchiveGrant, publishPiHistoryArchiveGrant, readPiHistoryArchiveReceipt,
   publishPiStorageConsentGrant,
@@ -192,6 +193,19 @@ async function readPendingHistoryArchive(env) {
   return {schema:'commandcenter.pi.history_archive.proposal.v1',request,review_only:true,cloudflare_signature_issued:false,root_policy_installed:false,deletion_authorized:false};
 }
 
+async function readPendingNodeReboot(env) {
+  const token=String(env.PI_OWNER_QUEUE_GITHUB_TOKEN||'');
+  if(token.length<20)throw Error('pi_owner_queue_credential_missing');
+  const response=await fetch('https://api.github.com/repos/XoticHaze/CommandCenter-gate-control/contents/pi-node/node-reboot-proposal.json?ref=pi-node-inbox',
+    {headers:{authorization:'Bearer '+token,accept:'application/vnd.github+json','x-github-api-version':'2022-11-28','user-agent':'commandcenter-pi-owner-authority-v1'},redirect:'manual'});
+  if(!response.ok)throw Error('pi_owner_node_reboot_proposal_unavailable');
+  const file=await response.json();
+  if(!/^[a-f0-9]{40}$/.test(String(file?.sha||''))||file.encoding!=='base64'||!Number.isInteger(file.size)||file.size<1||file.size>2048||typeof file.content!=='string')throw Error('pi_owner_node_reboot_proposal_held');
+  const raw=atob(file.content.replace(/\s/g,''));if(raw.length>2048)throw Error('pi_owner_node_reboot_proposal_oversize');
+  const request=JSON.parse(raw);await validatePiNodeRebootApproval(await unsignedNodeRebootGrant(request),request);
+  return {schema:'commandcenter.pi.node_reboot_proposal.v1',request,review_only:true,root_receipt_verified:false};
+}
+
 async function readPendingBotRejoin(env) {
   const token=String(env.PI_OWNER_QUEUE_GITHUB_TOKEN||'');
   if(token.length<20) throw Error('pi_owner_queue_credential_missing');
@@ -333,6 +347,15 @@ I approve only this exact existing bot restart, not Gateway restart or trading a
 <button id="rejoin-receipt">Check bot rejoin receipt</button>
 <pre id="rejoin-result" role="status" aria-live="polite"></pre></section>
 
+<section><h2>Owner-approved node recovery reboot</h2>
+<p>One exact boot-bound recovery reboot of cc-pi4, only with the Gateway already halted and root transactions clear. It interrupts this node; no shell command, forced trade, or new live authority. A prepared receipt is not proof of a reboot.</p>
+<button id="load-reboot">Load non-executing recovery reboot proposal</button>
+<label>Exact fresh node reboot request</label><textarea id="reboot-request" spellcheck="false"></textarea>
+<p><label><input id="reboot-approved" type="checkbox" style="width:auto"> I explicitly approve one reboot of this exact node and boot.</label></p>
+<p id="reboot-freshness">Load or enter the exact request to see its expiry.</p>
+<button id="approve-reboot" disabled>Sign and dispatch one recovery reboot</button>
+<label>Reboot request ID</label><input id="reboot-rid"><button id="reboot-receipt">Check post-boot receipt</button>
+<pre id="reboot-result" role="status" aria-live="polite"></pre></section>
 <section><h2>Storage maintenance authorization</h2>
 <p>Two distinct fixed scopes: byte-identical 14TH27A/27B history deduplication; or verified closed-market equity idle history compaction, retaining all verified compact audits and raw hourly witnesses. Compact history is not a lossless backup and permits removal of explicitly eligible old raw records only, never current/in-session, order, error or ambiguous records. This is separate from software installation, Gateway/BOT recovery and trading permission. The exact action apply is timed consent. The separate apply_standing action authorizes routine maintenance until revoked or the reviewed maintenance policy/helper changes; its expiry limits dispatch only. Approval enables the installed timer, not immediate cleanup. Revocation stops new batches, not a batch already running.</p>
 <button id="load-storage">Load non-executing consent proposal</button>
@@ -500,6 +523,10 @@ const refreshReview=[
   output:'rejoin-result',freshness:'rejoin-freshness',receiptId:'rejoin-rid',receiptButton:'rejoin-receipt',
   receiptLabel:'Check native bot-only rejoin receipt',receipt:'rejoin-receipt',proposal:'rejoin-proposal',approve:'approve-rejoin',
   confirm:'approve_exact_bot_rejoin',stale:'pi_owner_cloud_bot_rejoin_not_fresh'}),
+ bindReview({operation:'node recovery reboot',input:'reboot-request',checkbox:'reboot-approved',submit:'approve-reboot',load:'load-reboot',
+  output:'reboot-result',freshness:'reboot-freshness',receiptId:'reboot-rid',receiptButton:'reboot-receipt',
+  receiptLabel:'Check native post-boot receipt',receipt:'reboot-receipt',proposal:'reboot-proposal',approve:'approve-reboot',
+  confirm:'approve_exact_node_reboot',stale:'pi_owner_node_reboot_not_fresh'}),
  bindReview({operation:'history storage consent',input:'storage-request',checkbox:'storage-approved',submit:'approve-storage',load:'load-storage',
   output:'storage-result',freshness:'storage-freshness',receiptId:'storage-rid',receiptButton:'storage-receipt',
   receiptLabel:'Check native history storage consent receipt',receipt:'storage-receipt',proposal:'storage-proposal',approve:'approve-storage',
@@ -557,6 +584,10 @@ export default {
       if (request.method==='GET' && url.pathname==='/api/status') return response(await status(env));
       if (request.method==='GET' && url.pathname==='/api/proposal')
         return response(await readPendingCCRootRelease(env));
+      if (request.method==='GET' && url.pathname==='/api/reboot-proposal')
+        return response(await readPendingNodeReboot(env));
+      if (request.method==='GET' && url.pathname==='/api/reboot-receipt')
+        return response(await readPiNodeRebootReceipt(env,url.searchParams.get('request_id')));
       if (request.method==='GET' && url.pathname==='/api/rejoin-proposal')
         return response(await readPendingBotRejoin(env));
       if (request.method==='GET' && url.pathname==='/api/archive-proposal')
@@ -637,6 +668,17 @@ export default {
           env,input.request,issued.signed_grant);
         return response({...dispatched,cloudflare_signature_issued:true,
           root_execution_verified:false,maintenance_batch_verified:false},202);
+      }
+      if (url.pathname==='/api/approve-reboot') {
+        strict(input,['request','approve_exact_node_reboot']);
+        if(!flag(env.PI_OWNER_NODE_REBOOT_ENABLED)||!flag(env.PI_OWNER_SIGNER_ENABLED)||input.approve_exact_node_reboot!==true)throw Error('cloudflare_node_reboot_not_admitted');
+        const staged=await readPendingNodeReboot(env);
+        if(canonicalPiJson(staged.request)!==canonicalPiJson(input.request))throw Error('pi_owner_node_reboot_proposal_mismatch');
+        const approval=await unsignedNodeRebootGrant(input.request);
+        await validatePiNodeRebootApproval(approval,input.request);
+        const issued=await doRequest(env,'POST','/sign',{kind:'node_reboot',request:input.request,approval,approve_exact_node_reboot:true,operator:identity});
+        const dispatched=await publishPiNodeRebootGrant(env,approval,input.request,issued.signed_grant);
+        return response({...dispatched,cloudflare_signature_issued:true,root_execution_verified:false},202);
       }
       if (url.pathname==='/api/approve-rejoin') {
         strict(input,['request','approve_exact_bot_rejoin']);
