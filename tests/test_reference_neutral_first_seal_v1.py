@@ -109,6 +109,27 @@ class FirstSealContractTests(unittest.TestCase):
                 deploy.wrangler()
 
 
+    def test_cli_utf8_independent_of_windows_locale(self):
+        expected = '👋 ⛅ ┌─┐ ' + deploy.ACCOUNT
+        payload = expected.encode('utf-8')
+        with patch.object(deploy.subprocess, 'run', return_value=
+                          deploy.subprocess.CompletedProcess(['wrangler'], 0, payload, b'\x8f')) as run:
+            self.assertEqual(deploy.run(['wrangler', 'whoami']), expected)
+            self.assertNotIn('text', run.call_args.kwargs)
+            self.assertNotIn('encoding', run.call_args.kwargs)
+        self.assertEqual(deploy.run([deploy.sys.executable, '-c',
+                                     'import sys; sys.stdout.buffer.write(' + repr(payload) + ')']),
+                         expected)
+
+    def test_malformed_or_missing_cli_output_fails_closed(self):
+        for output, reason in ((b'\x8f', 'NEUTRAL_CLI_OUTPUT_NOT_UTF8'),
+                               (None, 'NEUTRAL_CLI_FAILED'),
+                               (b'x' * 100000, 'NEUTRAL_CLI_FAILED')):
+            with patch.object(deploy.subprocess, 'run', return_value=
+                              deploy.subprocess.CompletedProcess(['wrangler'], 0, output, b'')):
+                with self.assertRaisesRegex(deploy.Held, reason):
+                    deploy.run(['wrangler', 'whoami'])
+
     def test_windows_readonly_uses_cached_exact_npx_and_existing_neutral_oauth(self):
         prefix = ('npx.cmd', '--no-install', 'wrangler@4.135.0')
         active = 'd0a7a738-739d-4570-84f5-549c711e58c3'
