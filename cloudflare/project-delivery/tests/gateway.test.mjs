@@ -96,3 +96,75 @@ test('no Cloudflare Admin bearer, worker create, issuer capability or arbitrary 
  assert.equal(validHost('pi-owner.apps.lifelatelycounseling.com','pi-owner'),false);
  assert.equal(validPath('/ok.glb'),true);
 });
+
+const transferHost='ingest.marketplace.example';
+const transferBase='https://'+transferHost;
+const grantSchema='commandcenter.cloudflare.marketplace_ingestion.v1';
+const transferRelease='99999999999999999999999999999999';
+const transferBytes='synthetic fixture, not a real customer asset';
+const transferDigest=Buffer.from(await cryptoApi.subtle.digest('SHA-256',new TextEncoder().encode(transferBytes))).toString('hex');
+const transferEntry={path:'/sample.zip',sha256:transferDigest,bytes:Buffer.byteLength(transferBytes)};
+const transferManifest={...manifest,request_id:'33333333333333333333333333333333',release_id:transferRelease,files:[transferEntry]};
+const grant=(id,overrides={})=>({schema:grantSchema,request_id:id,project_id:project,release_id:transferRelease,marketplace:'gumroad',artifact_kind:'buyer_zip',...transferEntry,expires_at:Math.floor(Date.now()/1000)+300,...overrides});
+const fetchTransfer=(url,method='GET')=>handleRequest(new Request(url,{method}),env,mockFetch);
+test('marketplace transport default denies grants, anonymous issue and ingress on private host',async()=>{
+ const id='44444444444444444444444444444444';
+ assert.equal((await post('/v1/ingestion/grant',grant(id))).status,404);
+ env.MARKETPLACE_INGEST_ENABLED='1';env.MARKETPLACE_INGEST_HOSTNAME=transferHost;
+ assert.equal((await post('/v1/ingestion/grant',grant(id),'bad')).status,403);
+ assert.equal((await post('/v1/ingestion/grant',grant(id),await token(),{origin:'https://evil.example'})).status,403);
+ assert.equal((await fetchTransfer(transferBase+'/v1/ingestion/'+id)).status,404);
+ env.MARKETPLACE_INGEST_HOSTNAME=host;
+ assert.equal((await post('/v1/ingestion/grant',grant(id))).status,404);
+ env.MARKETPLACE_INGEST_HOSTNAME=transferHost;
+ // The private site's existing Access boundary must be unchanged.
+ assert.equal((await siteReq()).status,403);
+});
+test('grant requires exact prepared artifact, purpose, size, hash and expiry',async()=>{
+ assert.equal((await post('/v1/prepare',transferManifest)).status,200);
+ const id='55555555555555555555555555555555';
+ assert.equal((await post('/v1/ingestion/grant',grant(id))).status,409); // bytes not uploaded
+ const uploaded=await handleRequest(new Request(control+'/v1/upload/'+project+'/'+transferRelease+'/'+transferDigest,{method:'PUT',headers:{origin:control,'sec-fetch-site':'same-origin','Cf-Access-Jwt-Assertion':await token()},body:transferBytes}),env,mockFetch);
+ assert.equal(uploaded.status,200);
+ for(const overrides of [{path:'/../sample.zip'},{path:'/unmanifested.zip'},{sha256:'0'.repeat(64)},{bytes:1},{artifact_kind:'cover_image'},{marketplace:'unapproved'},{expires_at:NOW-1},{expires_at:NOW+2000}]){
+   assert.equal((await post('/v1/ingestion/grant',grant(id,overrides))).status,409);
+ }
+});
+test('capability URL serves exact bytes, requires token and exact host, allows HEAD and caps total reads',async()=>{
+ const id='66666666666666666666666666666666';
+ const r=await post('/v1/ingestion/grant',grant(id));assert.equal(r.status,200);
+ const g=await r.json(),url=new URL(g.url);
+ assert.equal(g.sha256,transferDigest);
+ assert.equal(url.origin,transferBase);
+ assert.equal((await post('/v1/ingestion/grant',grant(id))).status,409); // no replay
+ assert.equal((await fetchTransfer(transferBase+url.pathname+'?token='+'0'.repeat(64))).status,404);
+ assert.equal((await fetchTransfer(g.url+'&token='+'0'.repeat(64))).status,404);
+ assert.equal((await fetchTransfer('https://'+host+url.pathname+url.search)).status,403);
+ assert.equal((await fetchTransfer(g.url,'POST')).status,404);
+ const head=await fetchTransfer(g.url,'HEAD');assert.equal(head.status,200);assert.equal(await head.text(),'');
+ assert.equal(head.headers.get('content-length'),String(transferEntry.bytes));
+ for(let i=0;i<5;i++){
+   const file=await fetchTransfer(g.url);assert.equal(file.status,200);
+   assert.equal(await file.text(),transferBytes);assert.match(file.headers.get('cache-control'),/no-store/);
+   assert.equal(file.headers.get('content-type'),'application/zip');
+ }
+ assert.equal((await fetchTransfer(g.url)).status,404);
+});
+test('revocation, expiry and disabled gate fail closed; raw token never stored in ledger',async()=>{
+ const first='77777777777777777777777777777777';
+ const r=await post('/v1/ingestion/grant',grant(first));assert.equal(r.status,200);
+ const g=await r.json(),raw=new URL(g.url).searchParams.get('token');
+ const record=await objects.get('marketplace-ingestion:'+first).state.storage.get('marketplace_ingestion_grant');
+ assert.ok(!JSON.stringify(record).includes(raw));assert.ok(record.token_sha256);
+ assert.equal((await post('/v1/ingestion/revoke',{schema:grantSchema,request_id:first},'bad')).status,403);
+ assert.equal((await post('/v1/ingestion/revoke',{schema:grantSchema,request_id:first})).status,200);
+ assert.equal((await fetchTransfer(g.url)).status,404);
+ const second='88888888888888888888888888888888';
+ const s=await post('/v1/ingestion/grant',grant(second));assert.equal(s.status,200);const h=await s.json();
+ env.MARKETPLACE_INGEST_ENABLED='0';assert.equal((await fetchTransfer(h.url)).status,404);
+ env.MARKETPLACE_INGEST_ENABLED='1';
+ const storage=objects.get('marketplace-ingestion:'+second).state.storage;
+ const old=await storage.get('marketplace_ingestion_grant');await storage.put('marketplace_ingestion_grant',{...old,expires_at:NOW-1});
+ assert.equal((await fetchTransfer(h.url)).status,404);
+ assert.equal((await siteReq(await token(aud))).status,200);
+});
