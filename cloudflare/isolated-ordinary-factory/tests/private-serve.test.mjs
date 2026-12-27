@@ -21,7 +21,7 @@ async function fixture(fn){
  finally{rmSync(dir,{recursive:true,force:true});}
 }
 function mock({edge=302,override=false,already=false}={}){
- let enabled=already;
+ let enabled=already,edgeCount=0;
  const calls=[];
  const fetcher=async(target,init)=>{
   const method=init.method, path=target.replace('https://api.cloudflare.com/client/v4/accounts/'+account,'');
@@ -29,7 +29,8 @@ function mock({edge=302,override=false,already=false}={}){
   assert.equal(init.redirect,'manual');
   if(target.startsWith(url)){
    assert.equal(init.headers.authorization,undefined);
-   return new Response(null,{status:edge,headers:edge===302?{location:'https://test.cloudflareaccess.com/cdn-cgi/access/login/test?opaque=secret'}:{}});
+   const status=Array.isArray(edge)?edge[Math.min(edgeCount++,edge.length-1)]:edge;
+   return new Response(null,{status,headers:status===302?{location:'https://test.cloudflareaccess.com/cdn-cgi/access/login/test?opaque=secret'}:{}});
   }
   const isAccess=path.startsWith('/access/');
   assert.equal(init.headers.authorization,'Bearer '+(isAccess?access:workers));
@@ -75,4 +76,17 @@ test('already enabled authenticated ingress verifies without mutation',()=>fixtu
  const m=mock({already:true});const r=await fn(env,req,m.fetcher);
  assert.equal(r.status,'private_ingress_verified');assert.equal(r.cloudflare_mutations,0);
  assert.equal(m.calls.filter(c=>c.method==='PATCH').length,0);
+}));
+
+test('new private hostname tolerates bounded 404 propagation and still requires Access challenge',()=>fixture(async fn=>{
+ const m=mock({edge:[404,404,302,302]}), waits=[];const r=await fn(env,req,m.fetcher,async ms=>{waits.push(ms)});
+ assert.equal(r.status,'private_ingress_verified');assert.deepEqual(waits,[2000,4000]);assert.equal(m.calls.filter(c=>c.method==='PATCH').length,1);assert.equal(m.enabled(),true);
+}));
+test('persistent 404 closes after bounded retries without accepting it as Access',()=>fixture(async fn=>{
+ const m=mock({edge:404}),waits=[];const r=await fn(env,req,m.fetcher,async ms=>{waits.push(ms)});
+ assert.equal(r.status,'failed_or_indeterminate');assert.equal(r.ingress_closed_verified,true);assert.deepEqual(waits,[2000,4000,8000,16000]);assert.equal(m.enabled(),false);
+}));
+test('unexpected 200 is not retried or accepted as protected ingress',()=>fixture(async fn=>{
+ const m=mock({edge:200}),waits=[];const r=await fn(env,req,m.fetcher,async ms=>{waits.push(ms)});
+ assert.equal(r.status,'failed_or_indeterminate');assert.deepEqual(waits,[]);assert.equal(r.ingress_closed_verified,true);
 }));
