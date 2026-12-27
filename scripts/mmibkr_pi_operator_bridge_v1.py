@@ -187,7 +187,7 @@ def main():
     url = os.environ["OPERATOR_CONSOLE_URL"].rstrip("/") + "/v1/pi-bot-live-status"
     require(url.startswith("https://") and urlsplit(url).hostname ==
             "mmibkr-operator-console.slenderiq.workers.dev")
-    payload = json.dumps({"envelope": envelope}, separators=(",", ":")).encode()
+    payload = json.dumps(envelope, separators=(",", ":")).encode()
     require(len(payload) <= 8192)
     req = Request(url, data=payload, method="POST", headers={
         "Authorization": "Bearer " + oidc(),
