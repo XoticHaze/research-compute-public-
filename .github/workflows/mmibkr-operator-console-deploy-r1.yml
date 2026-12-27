@@ -1281,6 +1281,8 @@ jobs:
         if: ${{ success() }}
         env:
           MMIBKR_WORKER_DEPLOY_CREDENTIAL_ROUTE: ${{ steps.deploy_auth.outputs.route }}
+          GH_TOKEN: ${{ github.token }}
+          EXCHANGE_REF: rendezvous-exchange
         shell: bash
         run: |
           set -euo pipefail
@@ -1311,15 +1313,27 @@ jobs:
               "private_source_destroy_step_pending": True,
               "secret_included": False,
           }
-          out = Path("rendezvous/receipts/mmibkr-operator-console-deploy-r2.json")
-          out.parent.mkdir(parents=True, exist_ok=True)
+          out = Path(os.environ["RUNNER_TEMP"]) / "mmibkr-operator-console-deploy-r2.json"
           out.write_text(json.dumps(node, indent=2, sort_keys=True) + "\n", encoding="utf-8")
           PY
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add rendezvous/receipts/mmibkr-operator-console-deploy-r2.json
-          git commit -m 'deploy: publish MM operator console R2 receipt' || true
-          git push
+          # Use the existing public sanitized receipt exchange, NOT main.
+          # A main receipt commit would invalidate the exact OIDC publisher SHA
+          # bound earlier in this deployment. Historical main receipt is left intact;
+          # current per-run/attempt custody is append-only on the exchange.
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]{4,24}$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]{1,6}$ ]]
+          receipt="$RUNNER_TEMP/mmibkr-operator-console-deploy-r2.json"
+          receipt_path="rendezvous/receipts/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-mmibkr-operator-console-deploy-r2.json"
+          content="$(base64 -w0 "$receipt")"
+          gh api --hostname github.com --method PUT "/repos/$GITHUB_REPOSITORY/contents/$receipt_path" \
+            -f "message=deploy: publish scoped R2 MM operator console receipt" \
+            -f "content=$content" \
+            -f "branch=$EXCHANGE_REF" >/dev/null
+          gh api --hostname github.com --method GET "/repos/$GITHUB_REPOSITORY/contents/$receipt_path" \
+            -f "ref=$EXCHANGE_REF" --jq '.content' | base64 -d >"$RUNNER_TEMP/mmibkr-operator-console-deploy-receipt-readback.json"
+          cmp -s "$receipt" "$RUNNER_TEMP/mmibkr-operator-console-deploy-receipt-readback.json"
+          echo "MMIBKR_OPERATOR_CONSOLE_DEPLOY_RECEIPT_REF=$EXCHANGE_REF"
+          echo "MMIBKR_OPERATOR_CONSOLE_DEPLOY_RECEIPT_PATH=$receipt_path"
+          echo 'MMIBKR_OPERATOR_CONSOLE_DEPLOY_RECEIPT_EXACT_READBACK=1'
 
       - name: Destroy private deployment source
         if: always()

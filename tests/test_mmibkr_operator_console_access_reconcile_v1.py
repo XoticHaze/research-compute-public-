@@ -247,6 +247,14 @@ class OperatorConsoleAccessReconcileTests(unittest.TestCase):
         receipt_step = text.split(
             "      - name: Publish scoped R2 MM deployment receipt", 1
         )[1].split("      - name: Destroy private deployment source", 1)[0]
+        self.assertIn("EXCHANGE_REF: rendezvous-exchange", receipt_step)
+        self.assertIn('branch=$EXCHANGE_REF', receipt_step)
+        self.assertIn('ref=$EXCHANGE_REF', receipt_step)
+        self.assertIn('$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-mmibkr-operator-console-deploy-r2.json', receipt_step)
+        self.assertIn('MMIBKR_OPERATOR_CONSOLE_DEPLOY_RECEIPT_REF=$EXCHANGE_REF', receipt_step)
+        self.assertIn('MMIBKR_OPERATOR_CONSOLE_DEPLOY_RECEIPT_EXACT_READBACK=1', receipt_step)
+        self.assertNotIn("git push", receipt_step)
+        self.assertNotIn("git commit", receipt_step)
         script = textwrap.dedent(
             receipt_step.split("          python - <<'PY'\n", 1)[1]
             .split("\n          PY", 1)[0]
@@ -255,6 +263,7 @@ class OperatorConsoleAccessReconcileTests(unittest.TestCase):
             with self.subTest(configured=configured), tempfile.TemporaryDirectory() as td:
                 env = dict(os.environ)
                 env["REQUEST_SOURCE_SHA"] = "a" * 40
+                env["RUNNER_TEMP"] = td
                 env["CLOUDFLARE_DEPLOY_TOKEN_R2"] = "synthetic-scoped-token"
                 env.pop("MMIBKR_ACCESS_AUD", None)
                 env.pop("MMIBKR_ACCESS_TEAM_DOMAIN", None)
@@ -267,7 +276,7 @@ class OperatorConsoleAccessReconcileTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 receipt = json.loads(
-                    (Path(td) / "rendezvous/receipts/mmibkr-operator-console-deploy-r2.json")
+                    (Path(td) / "mmibkr-operator-console-deploy-r2.json")
                     .read_text(encoding="utf-8")
                 )
                 self.assertIsNone(receipt["source_sha"])
