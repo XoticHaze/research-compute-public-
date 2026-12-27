@@ -1,5 +1,8 @@
 from __future__ import annotations
 import json
+import os
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
@@ -24,7 +27,22 @@ def nasdaq(sym):
     return f.set_index('timestamp').price.astype(float)
 
 symbols=list(PRED)+[BENCH]
-px={s:nasdaq(s) for s in symbols}
+source='Nasdaq historical daily Close API, same source family as frozen observer'
+source_status='NASDAQ_PRIMARY'
+try:
+    px={s:nasdaq(s) for s in symbols}
+except HTTPError as exc:
+    if exc.code != 403 or urlsplit(exc.url).hostname != 'api.nasdaq.com':
+        raise
+    panel_path=os.environ.get('P438_ALPACA_PANEL_PATH')
+    panel_digest=os.environ.get('P438_ALPACA_PANEL_SHA256')
+    if not panel_path or not panel_digest:
+        raise
+    # All seven series come from one validated provider. Never splice partial Nasdaq rows.
+    from research.p438_alpaca_sip_ingress_r1 import read_private_panel
+    px=read_private_panel(panel_path,panel_digest,symbols,SIGNAL)
+    source='Alpaca SIP historical daily raw Close; private fallback after Nasdaq HTTP 403'
+    source_status='ALPACA_SIP_FALLBACK'
 common=sorted(set.intersection(*[set(v.index) for v in px.values()]))
 common=pd.DatetimeIndex(common)
 signal=pd.Timestamp(SIGNAL,tz='UTC')
@@ -40,6 +58,6 @@ for s in PRED:
     net=(latest/entry-1)*10000-COST_BPS; smh=(bl/be-1)*10000
     rows.append({'symbol':s,'frozen_descriptive_rank':RANK[s],'predicted_fixed20_net_value_bps':PRED[s],'entry_date':entry_ts.date().isoformat(),'latest_common_date':latest_ts.date().isoformat(),'elapsed_close_to_close_sessions':int(len(common[ei:])-1),'remaining_sessions_to_fixed20':int(max(0,final_i-(len(common)-1))),'mark_to_date_net25_bps':float(net),'mark_to_date_smh_gross_bps':float(smh),'mark_to_date_excess_vs_smh_bps':float(net-smh),'path_mfe_bps':float(path_bps.max()),'path_mae_bps':float(path_bps.min()),'final_target_resolved':bool(len(common)-1>=final_i)})
 final_resolved=all(r['final_target_resolved'] for r in rows)
-out={'schema':'research.p438_semiconductor_forward_mtd_r1.v1','workload_id':'P438_SEMICONDUCTOR_FORWARD_MTD_R1','parent':'SEMICONDUCTOR_PREDICTED_VALUE_SCARCITY_FORWARD','frozen_prediction_identity':{'research_foundry_branch_commit':'0a4787db6d78ac843c8b60395b1ff83fc3c4f49d','prediction_blob_sha':'4d92ef44157590423cd13bbadc22594178b92dc0','generation_bar_date':SIGNAL,'delay_sessions':DELAY,'hold_sessions':HOLD,'cost_bps':COST_BPS},'source':'Nasdaq historical daily Close API, same source family as frozen observer','source_last_dates':{s:px[s].index.max().date().isoformat() for s in symbols},'rows':rows,'classification':'FIXED20_TARGET_RESOLVED' if final_resolved else 'FIXED20_TARGET_UNRESOLVED__DESCRIPTIVE_PATH_ONLY','scientific_rule':'No hit-rate, calibration, rank-IC, model pass/fail, refit, promotion, or rejection may be inferred from this mark-to-date artifact before the immutable delayed 20-session target resolves.','boundaries':{'research_only':True,'final_scorecard_authority':False,'portfolio_ranking':False,'allocation_authority':False,'runtime':False,'broker':False,'live_trading':False}}
+out={'schema':'research.p438_semiconductor_forward_mtd_r1.v1','workload_id':'P438_SEMICONDUCTOR_FORWARD_MTD_R1','parent':'SEMICONDUCTOR_PREDICTED_VALUE_SCARCITY_FORWARD','frozen_prediction_identity':{'research_foundry_branch_commit':'0a4787db6d78ac843c8b60395b1ff83fc3c4f49d','prediction_blob_sha':'4d92ef44157590423cd13bbadc22594178b92dc0','generation_bar_date':SIGNAL,'delay_sessions':DELAY,'hold_sessions':HOLD,'cost_bps':COST_BPS},'source':source,'source_status':source_status,'source_last_dates':{s:px[s].index.max().date().isoformat() for s in symbols},'rows':rows,'classification':'FIXED20_TARGET_RESOLVED' if final_resolved else 'FIXED20_TARGET_UNRESOLVED__DESCRIPTIVE_PATH_ONLY','scientific_rule':'No hit-rate, calibration, rank-IC, model pass/fail, refit, promotion, or rejection may be inferred from this mark-to-date artifact before the immutable delayed 20-session target resolves.','boundaries':{'research_only':True,'final_scorecard_authority':False,'portfolio_ranking':False,'allocation_authority':False,'runtime':False,'broker':False,'live_trading':False}}
 OUT.write_text(json.dumps(out,indent=2,sort_keys=True,allow_nan=False))
 print(json.dumps({'classification':out['classification'],'latest_common_date':latest_ts.date().isoformat(),'rows':[{k:r[k] for k in ('symbol','predicted_fixed20_net_value_bps','mark_to_date_net25_bps','mark_to_date_excess_vs_smh_bps','path_mfe_bps','path_mae_bps','remaining_sessions_to_fixed20')} for r in rows]},sort_keys=True))

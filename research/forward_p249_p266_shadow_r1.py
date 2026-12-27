@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import runpy
 from pathlib import Path
@@ -38,6 +40,20 @@ def current_publication_admitted(payload: dict) -> bool:
         and isinstance(core, dict) and core.get("days") == len(rows)
         and isinstance(satellite, dict) and satellite.get("days") == len(rows)
     )
+
+
+def load_admitted_same_run_core(path: Path, expected_sha256: str, completed_request_date: str) -> dict:
+    """Consume only the exact, independently bound output from this workflow run."""
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if not hmac.compare_digest(digest, expected_sha256):
+        raise RuntimeError("FORWARD_SAME_RUN_CORE_DIGEST_MISMATCH")
+    payload = json.loads(raw)
+    if not current_publication_admitted(payload):
+        raise RuntimeError("FORWARD_SAME_RUN_CORE_NOT_ADMITTED")
+    if payload["source_health"].get("completed_session_request_date") != completed_request_date:
+        raise RuntimeError("FORWARD_SAME_RUN_CORE_CUTOFF_MISMATCH")
+    return payload
 
 
 def main() -> None:

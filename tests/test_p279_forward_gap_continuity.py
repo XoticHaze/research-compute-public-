@@ -15,7 +15,8 @@ from research import p279_p249_p266_forward_shadow_observer_r1 as observer
 
 
 class TestForwardGapContinuity(unittest.TestCase):
-    def _run(self, prices: dict[str, list[float | None]], drop_full_session: str | None = None) -> dict:
+    def _run(self, prices: dict[str, list[float | None]], drop_full_session: str | None = None,
+             retry_frame: pd.DataFrame | None = None) -> dict:
         dates = pd.to_datetime([
             "2026-09-09", "2026-09-10", "2026-09-11",
             "2026-09-14", "2026-09-15",
@@ -37,7 +38,8 @@ class TestForwardGapContinuity(unittest.TestCase):
                     patch.object(observer, "ALL", ["A", "B"]),
                     patch.object(observer, "DECISION_AT", pd.Timestamp("2026-09-10T07:25:00Z")),
                     patch.object(observer, "_completed_market_data_date", return_value=pd.Timestamp("2026-09-15").date()),
-                    patch.object(observer.yf, "download", return_value=close),
+                    patch.object(observer.yf, "download", return_value=close,
+                                 side_effect=[close, retry_frame] if retry_frame is not None else None),
                     patch.object(observer, "_portfolio_weights", return_value=frozen),
                     redirect_stdout(out),
                 ):
@@ -46,6 +48,59 @@ class TestForwardGapContinuity(unittest.TestCase):
                     return json.load(fh)
             finally:
                 os.chdir(cwd)
+
+    def test_recovered_same_source_final_session_matches_uninterrupted_funded_path(self):
+        prices = {"A": [100, 101, 102, 103, 104], "B": [50, 51, 52, 53, 54]}
+        dates = pd.to_datetime(["2026-09-11", "2026-09-14", "2026-09-15"])
+        retry_frame = pd.DataFrame({"A": prices["A"][-3:], "B": prices["B"][-3:]}, index=dates)
+        uninterrupted = self._run(prices)
+        recovered = self._run(prices, "2026-09-15", retry_frame)
+        self.assertEqual(recovered["status"], "FORWARD_OBSERVING")
+        self.assertEqual(recovered["source_health"]["final_session_retry"]["status"],
+                         "RECOVERED_FINAL_EXCHANGE_SESSION")
+        self.assertEqual(recovered["forward"], uninterrupted["forward"])
+
+    def test_final_session_retry_appends_only_the_missing_session(self):
+        dates = pd.to_datetime(["2026-09-10", "2026-09-11", "2026-09-14", "2026-09-15"])
+        close = pd.DataFrame({"A": [100., 101., 102.], "B": [51., 52., 53.]}, index=dates[:3])
+        tail = pd.DataFrame({"A": [101., 102., 103.], "B": [52., 53., 54.]}, index=dates[1:])
+        with patch.object(observer, "ALL", ["A", "B"]), patch.object(observer.yf, "download", return_value=tail) as read:
+            actual, evidence = observer._retry_missing_final_session(close, dates, dates[-1].date())
+        read.assert_called_once_with(["A", "B"], start="2026-09-11", end="2026-09-16",
+                                     auto_adjust=True, progress=False, threads=False)
+        pd.testing.assert_frame_equal(actual.iloc[:-1], close)
+        self.assertEqual(actual.loc[dates[-1]].to_dict(), {"A": 103., "B": 54.})
+        self.assertEqual(evidence["status"], "RECOVERED_FINAL_EXCHANGE_SESSION")
+        self.assertEqual(evidence["verified_overlap_count"], 2)
+
+    def test_final_session_retry_refuses_changed_adjustment_vintage_partial_or_future(self):
+        dates = pd.to_datetime(["2026-09-10", "2026-09-11", "2026-09-14", "2026-09-15"])
+        close = pd.DataFrame({"A": [100., 101., 102.], "B": [51., 52., 53.]}, index=dates[:3])
+        tail = pd.DataFrame({"A": [101., 102., 103.], "B": [52., 53., 54.]}, index=dates[1:])
+        revised = tail.copy()
+        revised.iloc[0, 0] += 0.000001
+        partial = tail.copy()
+        partial.iloc[-1, 0] = float("nan")
+        extra = pd.concat([tail, tail.iloc[[-1]].set_axis(pd.to_datetime(["2026-09-16"]))])
+        for incoming, reason in [(revised, "RETRY_ADJUSTED_OVERLAP_MISMATCH"),
+                                 (partial, "RETRY_INCOMPLETE_UNIVERSE"),
+                                 (extra, "RETRY_SESSION_SET_MISMATCH"),
+                                 (tail.iloc[:-1], "RETRY_SESSION_SET_MISMATCH")]:
+            with self.subTest(reason=reason):
+                with patch.object(observer, "ALL", ["A", "B"]), patch.object(observer.yf, "download", return_value=incoming):
+                    actual, evidence = observer._retry_missing_final_session(close, dates, dates[-1].date())
+                self.assertIs(actual, close)
+                self.assertEqual(evidence["status"], reason)
+
+    def test_no_retry_for_interior_gaps_or_a_complete_window(self):
+        dates = pd.to_datetime(["2026-09-10", "2026-09-11", "2026-09-14", "2026-09-15"])
+        close = pd.DataFrame({"A": [100., 101., 102., 103.], "B": [51., 52., 53., 54.]}, index=dates)
+        with patch.object(observer, "ALL", ["A", "B"]), patch.object(observer.yf, "download") as read:
+            for input_close in [close, close.drop(dates[1]), close.drop(dates[[1,-1]])]:
+                actual, evidence = observer._retry_missing_final_session(input_close, dates, dates[-1].date())
+                self.assertIs(actual, input_close)
+                self.assertFalse(evidence["attempted"])
+            read.assert_not_called()
 
     def test_missing_held_close_freezes_all_later_nav_until_backfilled(self):
         result = self._run({"A": [100, 101, 102, 103, 104], "B": [100, 101, None, 103, 104]})

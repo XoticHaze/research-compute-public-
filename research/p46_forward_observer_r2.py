@@ -5,6 +5,7 @@ import json
 import math
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -49,7 +50,14 @@ def _first_public_yahoo_ohlc_violation(rows: list[dict]) -> dict | None:
     return None
 
 
-def _yahoo_normalized() -> pd.DataFrame:
+def _yahoo_normalized(observed_at: pd.Timestamp) -> tuple[pd.DataFrame, int, int]:
+    # Timestamp admission precedes value validation. The same existing policy
+    # already excluded today's pre-settlement common close downstream; it must
+    # also exclude invalid partial prices before validating final daily bars.
+    cutoff = _completed_market_data_date(observed_at.to_pydatetime())
+    observation_day = observed_at.tz_convert(ZoneInfo("America/New_York")).date()
+    excluded: dict[pd.Timestamp, set[str]] = {}
+    excluded_rows = 0
     raw = yf.download(
         list(U), start="2005-01-01", auto_adjust=True, progress=False,
         threads=False, group_by="column",
@@ -60,6 +68,12 @@ def _yahoo_normalized() -> pd.DataFrame:
         for ts, r in panel.iterrows():
             stamp = pd.Timestamp(ts)
             stamp = stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp.tz_convert("UTC")
+            if stamp.date() > observation_day:
+                raise ValueError("P46_PUBLIC_YAHOO_FUTURE_SESSION_LABEL")
+            if stamp.date() > cutoff:
+                excluded.setdefault(stamp, set()).add(s)
+                excluded_rows += 1
+                continue
             rows.append({
                 "symbol": s,
                 "timestamp": stamp,
@@ -76,16 +90,19 @@ def _yahoo_normalized() -> pd.DataFrame:
                 "wap": np.nan,
                 "bar_count": np.nan,
             })
+    if not rows:
+        raise ValueError("P46_PUBLIC_YAHOO_NO_SETTLED_DAILY_ROWS")
     try:
-        return normalize_frame(rows)
+        validated = normalize_frame(rows)
+        return validated, sum(set(U) == members for members in excluded.values()), excluded_rows
     except ValueError as exc:
         if "invariant failed beyond numeric tolerance" not in str(exc):
             raise
         offending = _first_public_yahoo_ohlc_violation(rows)
         if offending is None:
             raise
-        # Public Yahoo symbol/date/dimension only. No price repair, dropping,
-        # tolerance change, alternate source, private payload or hidden fallback.
+        # A bad settled input still fails closed. Public Yahoo symbol/date/
+        # dimension only; no price repair, tolerance change or source fallback.
         raise ValueError(
             "P46_PUBLIC_YAHOO_ADJUSTED_OHLC_SOURCE_INVALID "
             + json.dumps(offending, sort_keys=True)
@@ -276,7 +293,7 @@ def _shakedown_mark(px: pd.DataFrame) -> dict:
 
 def main() -> None:
     observed_at = _utc_now()
-    bars = _yahoo_normalized()
+    bars, excluded_common, excluded_provider_rows = _yahoo_normalized(observed_at)
     fixture = _ibkr_shape_fixture()
     px, excluded_partial, completed_cutoff = _completed_common_close_panel(bars, observed_at)
     official_feature_month_health = _official_prior_feature_month_health(px, observed_at)
@@ -316,7 +333,8 @@ def main() -> None:
         "data_health": {
             "latest_common_bar_date": str(latest_bar.date()),
             "completed_bar_cutoff_date": completed_cutoff,
-            "in_progress_common_session_rows_excluded": excluded_partial,
+            "in_progress_common_session_rows_excluded": excluded_common + excluded_partial,
+            "in_progress_provider_rows_excluded_before_value_validation": excluded_provider_rows,
             "completed_bar_authority": "existing_forward_prospective_cohort_ledger_18_30_ET",
             "calendar_age_days": int((observed_at.normalize() - latest_bar.normalize()).days),
             "all_universe_members_present": list(px.columns) == list(U),
