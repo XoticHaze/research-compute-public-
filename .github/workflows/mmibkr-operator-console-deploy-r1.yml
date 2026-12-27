@@ -254,40 +254,24 @@ jobs:
         shell: bash
         env:
           MMIBKR_PI_BOT_PUBLISHER_APPROVED_SHA: ${{ vars.MMIBKR_PI_BOT_PUBLISHER_APPROVED_SHA }}
-          MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING: ${{ secrets.MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING }}
+          PI_OUTBOX_OPAQUE_BINDING_ID: ${{ secrets.PI_OUTBOX_OPAQUE_BINDING_ID }}
         run: |
           set -euo pipefail
           python3 - <<'PY_PI_PREFLIGHT'
-          import json, os, re
+          import os, re
           from pathlib import Path
           ui = Path(os.environ['RUNNER_TEMP']) / 'mmibkr-operator-console-source' / 'extracted' / 'mm-ibkr' / 'ui-react'
           has_card = (ui / 'src' / 'components' / 'PiBotLiveStatusCard.jsx').is_file()
           approved = os.environ.get('MMIBKR_PI_BOT_PUBLISHER_APPROVED_SHA', '').strip()
-          source = os.environ.get('MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING', '').strip()
+          source = os.environ.get('PI_OUTBOX_OPAQUE_BINDING_ID', '').strip()
           if has_card and not approved:
               raise SystemExit('MMIBKR_PI_BOT_PREDEPLOY_OWNER_PIN_MISSING=1')
           if has_card and not source:
               raise SystemExit('MMIBKR_PI_BOT_PREDEPLOY_PRIVATE_BINDING_MISSING=1')
           if approved and not re.fullmatch(r'[0-9a-f]{40}', approved):
               raise SystemExit('MMIBKR_PI_BOT_PREDEPLOY_OWNER_PIN_INVALID=1')
-          if source:
-              if len(source) < 24 or len(source) > 1024 or any(c in source for c in '\r\n\0'):
-                  raise SystemExit('MMIBKR_PI_BOT_PREDEPLOY_PRIVATE_BINDING_INVALID=1')
-              try:
-                  node = json.loads(source)
-              except (TypeError, ValueError):
-                  raise SystemExit('MMIBKR_PI_BOT_PREDEPLOY_PRIVATE_BINDING_INVALID=1') from None
-              required = {'repository','ref','root_observation_prefix','typed_result_prefix'}
-              if not isinstance(node,dict) or set(node)!=required:
-                  raise SystemExit('MMIBKR_PI_BOT_PREDEPLOY_PRIVATE_BINDING_INVALID=1')
-              if not isinstance(node['repository'],str) or not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', node['repository']):
-                  raise SystemExit('MMIBKR_PI_BOT_PREDEPLOY_PRIVATE_BINDING_INVALID=1')
-              if not isinstance(node['ref'],str) or not re.fullmatch(r'[A-Za-z0-9._/-]{1,120}', node['ref']):
-                  raise SystemExit('MMIBKR_PI_BOT_PREDEPLOY_PRIVATE_BINDING_INVALID=1')
-              for key in ('root_observation_prefix','typed_result_prefix'):
-                  p = node[key]
-                  if not isinstance(p,str) or len(p)>160 or not re.fullmatch(r'[A-Za-z0-9._/-]+/',p) or p.startswith('/') or '..' in p or '//' in p:
-                      raise SystemExit('MMIBKR_PI_BOT_PREDEPLOY_PRIVATE_BINDING_INVALID=1')
+          if source and not re.fullmatch(r'[A-Za-z0-9_-]{24,128}', source):
+              raise SystemExit('MMIBKR_PI_BOT_PREDEPLOY_PRIVATE_BINDING_INVALID=1')
           print('MMIBKR_PI_BOT_PREDEPLOY_IDENTITY_GATE=PASS')
           print('MMIBKR_PI_BOT_PREDEPLOY_CARD_PRESENT=' + ('1' if has_card else '0'))
           print('MMIBKR_PI_BOT_PREDEPLOY_CLOUDFLARE_MUTATIONS=0')
@@ -1037,11 +1021,11 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.deploy_auth.outputs.route == 'scoped_r2' && secrets.CLOUDFLARE_DEPLOY_TOKEN_R2 || secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING: ${{ secrets.MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING }}
+          PI_OUTBOX_OPAQUE_BINDING_ID: ${{ secrets.PI_OUTBOX_OPAQUE_BINDING_ID }}
         shell: bash
         run: |
           set -euo pipefail
-          source_binding="${MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING:-}"
+          source_binding="${PI_OUTBOX_OPAQUE_BINDING_ID:-}"
           if [ -f "$RUNNER_TEMP/mmibkr-operator-console-source/extracted/mm-ibkr/ui-react/src/components/PiBotLiveStatusCard.jsx" ] && [ -z "$source_binding" ]; then
             echo 'MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING_MISSING=1'
             exit 48
@@ -1050,25 +1034,12 @@ jobs:
             echo 'MMIBKR_PI_BOT_PRIVATE_SOURCE=NOT_ADMITTED'
             exit 0
           fi
-          python - <<'PY_PI_SOURCE'
-          import json, os, re
-          raw = os.environ['MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING']
-          if len(raw)>1024 or len(raw)<24 or any(c in raw for c in '\r\n\0'):
-              raise SystemExit('MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING_INVALID=1')
-          try:
-              node=json.loads(raw)
-          except (TypeError, ValueError):
-              raise SystemExit('MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING_INVALID=1') from None
-          required={'repository','ref','root_observation_prefix','typed_result_prefix'}
-          if not isinstance(node,dict) or set(node)!=required or not isinstance(node['repository'],str) or not isinstance(node['ref'],str) or not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',node['repository']) or not re.fullmatch(r'[A-Za-z0-9._/-]{1,120}',node['ref']):
-              raise SystemExit('MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING_INVALID=1')
-          for k in ('root_observation_prefix','typed_result_prefix'):
-              p=node[k]
-              if not isinstance(p,str) or len(p)>160 or not re.fullmatch(r'[A-Za-z0-9._/-]+/',p) or p.startswith('/') or '..' in p or '//' in p:
-                  raise SystemExit('MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING_INVALID=1')
-          print('MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING_VALID=1')
-          PY_PI_SOURCE
-          printf '%s' "$source_binding" | npx --yes wrangler@4.131.2 secret put PI_BOT_PRIVATE_SOURCE_BINDING --config cloudflare/operator-console/wrangler.jsonc >/dev/null
+          if [[ ! "$source_binding" =~ ^[A-Za-z0-9_-]{24,128}$ ]]; then
+            echo 'MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING_INVALID=1'
+            exit 48
+          fi
+          echo 'MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING_VALID=1'
+          printf '%s' "$source_binding" | npx --yes wrangler@4.131.2 secret put PI_BOT_OPAQUE_SOURCE_BINDING_ID --config cloudflare/operator-console/wrangler.jsonc >/dev/null
           echo 'MMIBKR_PI_BOT_PRIVATE_SOURCE_BOUND=1'
 
       - name: Prove unauthenticated surface fails closed

@@ -39,25 +39,18 @@ class CloudflareReleasePreflight(unittest.TestCase):
 
     def test_exact_preflight_positive_negative_matrix(self):
         script = preflight_script()
-        good_source = json.dumps({
-            "repository": "XoticHaze/mm-IBKR",
-            "ref": "main",
-            "root_observation_prefix": "observations/",
-            "typed_result_prefix": "typed/",
-        })
-        bad_source = json.dumps({
-            "repository": "XoticHaze/mm-IBKR",
-            "ref": "main",
-            "root_observation_prefix": "../bad/",
-            "typed_result_prefix": "typed/",
-        })
+        good_source = "fixture-opaque-root-source-0123456789abcdef"
+        # The BOT binding must be opaque, not a private repository locator.
+        bad_source = json.dumps({"repository": "fixture/private-source",
+                                 "ref": "main",
+                                 "root_observation_prefix": "observations/"})
         matrix = [
             ("legacy without publisher", False, "", "", True, "PASS"),
             ("card missing pin", True, "", "", False, "OWNER_PIN_MISSING"),
             ("card missing source", True, "a" * 40, "", False, "PRIVATE_BINDING_MISSING"),
             ("card malformed pin", True, "a" * 39, good_source, False, "OWNER_PIN_INVALID"),
             ("card accepted pin and source", True, "a" * 40, good_source, True, "PASS"),
-            ("card traversal source", True, "a" * 40, bad_source, False, "PRIVATE_BINDING_INVALID"),
+            ("card rejects raw source locator", True, "a" * 40, bad_source, False, "PRIVATE_BINDING_INVALID"),
             ("legacy malformed optional source", False, "", "{", False, "PRIVATE_BINDING_INVALID"),
         ]
         with tempfile.TemporaryDirectory() as root:
@@ -73,7 +66,7 @@ class CloudflareReleasePreflight(unittest.TestCase):
                     env = {
                         "RUNNER_TEMP": root,
                         "MMIBKR_PI_BOT_PUBLISHER_APPROVED_SHA": pin,
-                        "MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING": binding,
+                        "PI_OUTBOX_OPAQUE_BINDING_ID": binding,
                     }
                     result = subprocess.run(
                         [sys.executable, "-c", script], env=env,
@@ -85,7 +78,7 @@ class CloudflareReleasePreflight(unittest.TestCase):
                               else "MMIBKR_PI_BOT_PREDEPLOY_" + label)
                     self.assertIn(marker, combined)
                     self.assertNotIn("observations/", combined)
-                    self.assertNotIn("../bad/", combined)
+                    self.assertNotIn("fixture/private-source", combined)
 
 
 if __name__ == "__main__":
