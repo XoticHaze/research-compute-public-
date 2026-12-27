@@ -36,6 +36,18 @@ class SelectedRuntimeCloudWatchdogVisibilityTests(unittest.TestCase):
         )
         compile(code, "<MM-IBKR watchdog inline owner>", "exec")
 
+    def test_historical_owner_checkpoints_are_paged_but_only_accepted_receipts_qualify(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("for page in range(1, 9):", workflow)
+        self.assertIn("page={page}", workflow)
+        self.assertIn("if checkpoint_key or len(runs) < 50:", workflow)
+        self.assertIn("checkpoint_scanned_pages+=1", workflow)
+        self.assertIn("run.get('conclusion') == 'success'", workflow)
+        self.assertIn("run.get('head_branch') == 'main'", workflow)
+        self.assertIn("checkpoint_receipt_origin_admitted(run, receipt, canonical_source)", workflow)
+        self.assertIn("receipt=receipt_for(run)", workflow)
+        self.assertIn("MMIBKR_CLOUD_WATCHDOG_CHECKPOINT_SCANNED_PAGES=", workflow)
+
     def test_warning_does_not_change_source_or_mutation_policy(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         # A workflow pin can advance independently of this observability PR.
@@ -140,3 +152,26 @@ class SelectedRuntimeCloudWatchdogCheckpointOriginTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SelectedRuntimeCloudWatchdogCacheInventoryTests(unittest.TestCase):
+    def test_exact_metadata_only_and_no_prefix_or_wrong_ref(self):
+        from scripts.mmibkr_selected_runtime_cloud_watchdog_cooldown_v1 import checkpoint_cache_inventory_admitted as check
+        row={"key":"exact","ref":"refs/heads/main","version":"a"*64,"size_in_bytes":128}
+        self.assertTrue(check({"total_count":1,"actions_caches":[row]},"exact"))
+        for bad in (dict(row,key="exact-prefix"),dict(row,ref="refs/heads/other"),
+                    dict(row,size_in_bytes=0),dict(row,version=""),dict(row,size_in_bytes=True)):
+            self.assertFalse(check({"total_count":1,"actions_caches":[bad]},"exact"))
+        self.assertFalse(check({"total_count":0,"actions_caches":[]},"exact"))
+        self.assertFalse(check({"total_count":2,"actions_caches":[row]},"exact"))
+        self.assertFalse(check({"total_count":2,"actions_caches":[row,row]},"exact"))
+        self.assertFalse(check(None,"exact"))
+
+    def test_both_checkpoint_paths_require_inventory_before_dispatch(self):
+        workflow=WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("and retained_checkpoint(saved_key)",workflow)
+        self.assertIn("and retained_checkpoint(predecessor_key)",workflow)
+        self.assertIn("actions/caches?{query}",workflow)
+        self.assertIn("MMIBKR_CLOUD_WATCHDOG_CHECKPOINT_INVENTORY_UNAVAILABLE=1",workflow)
+        self.assertIn("MMIBKR_CLOUD_WATCHDOG_CHECKPOINT_CACHE_NOT_RETAINED=1",workflow)
+        self.assertNotIn("allow_unpinned_bootstrap",workflow)

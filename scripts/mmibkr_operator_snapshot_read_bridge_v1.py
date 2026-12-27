@@ -5,7 +5,7 @@ import base64
 import hashlib
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import re
 from typing import Any, Mapping
@@ -21,6 +21,11 @@ MACHINE_READ_SCHEMA = "mmibkr.operator_console_machine_read.v1"
 SNAPSHOT_SCHEMA = "mmibkr.cloud_operator_snapshot.v1"
 PAYLOAD_SCHEMA = "mmibkr.operator_snapshot_encrypted_payload.v1"
 ENVELOPE_SCHEMA = "mmibkr.operator_snapshot_encrypted_return_x25519.v1"
+PROMOTION_READ_SCHEMA = "mmibkr.promotion_review_machine_read.v1"
+PROMOTION_PAYLOAD_SCHEMA = "mmibkr.promotion_census_encrypted_payload.v1"
+PROMOTION_ENVELOPE_SCHEMA = "mmibkr.promotion_census_encrypted_return_x25519.v1"
+READ_ENDPOINTS = {"operator_snapshot": "/v1/operator-snapshot-read",
+                  "promotion_census": "/v1/promotion-review-read"}
 INFO = b"mmibkr-operator-snapshot-read-bridge-v1"
 CHUNK_CHARS = 8000
 EXPECTED_REPOSITORY = "XoticHaze/research-compute-public-"
@@ -41,7 +46,17 @@ def _load(path: str | Path) -> dict[str, Any]:
     return node
 
 
+def read_scope(node: Mapping[str, Any]) -> str:
+    if set(node) - {"schema", "request_id", "recipient_b64", "recipient_key_id", "read_scope"}:
+        raise RuntimeError("operator bridge unrecognized request field")
+    scope = node.get("read_scope", "operator_snapshot")
+    if not isinstance(scope, str) or scope not in READ_ENDPOINTS:
+        raise RuntimeError("operator bridge read scope rejected")
+    return scope
+
+
 def validate_request(node: Mapping[str, Any]) -> tuple[str, bytes, str]:
+    read_scope(node)
     if node.get("schema") != REQUEST_SCHEMA:
         raise RuntimeError("operator bridge request schema rejected")
     request_id = str(node.get("request_id") or "").strip()
@@ -111,10 +126,64 @@ def validate_machine_read(node: Mapping[str, Any]) -> dict[str, Any]:
     return dict(snapshot)
 
 
-def _aad(*, request_id: str, recipient_key_id: str) -> bytes:
+def validate_promotion_census(node: Mapping[str, Any]) -> dict[str, Any]:
+    if node.get("ok") is not True or node.get("schema") != PROMOTION_READ_SCHEMA:
+        raise RuntimeError("promotion machine read rejected")
+    for key in ("broker_mutation_authority", "selected_runtime_write", "live_execution_allowed"):
+        if node.get(key) is not False:
+            raise RuntimeError("promotion machine read authority rejected")
+    stamp = node.get("candidate_snapshot_generated_at_utc")
+    try:
+        if not isinstance(stamp, str) or not stamp.endswith("Z"):
+            raise ValueError()
+        generated = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if generated > datetime.now(timezone.utc) + timedelta(minutes=2):
+            raise ValueError()
+    except (ValueError, TypeError):
+        raise RuntimeError("promotion census generation unavailable or invalid") from None
+    candidates, decisions = node.get("candidates"), node.get("decisions")
+    if not isinstance(candidates, list) or len(candidates) > 200 or not isinstance(decisions, list) or len(decisions) > 500:
+        raise RuntimeError("promotion census collections invalid")
+    if any(not isinstance(row, Mapping) for row in decisions):
+        raise RuntimeError("promotion census decision collection invalid")
+    stages = {"RESEARCH": "ARENA", "ARENA": "BROKER_PAPER",
+              "BROKER_PAPER": "LIVE_ELIGIBLE", "LIVE_ELIGIBLE": None}
+    counts = {stage: 0 for stage in stages}
+    rows = []
+    seen = set()
+    for row in candidates:
+        if not isinstance(row, Mapping):
+            raise RuntimeError("promotion census candidate invalid")
+        cid = row.get("candidate_id")
+        if not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9_.:@/-]{1,512}", cid) or cid in seen:
+            raise RuntimeError("promotion census candidate identity invalid")
+        seen.add(cid)
+        for key in ("candidate_digest", "evidence_digest"):
+            val = row.get(key)
+            if not isinstance(val, str) or not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", val):
+                raise RuntimeError("promotion census evidence digest invalid")
+        source, stage, kind = row.get("source"), row.get("current_stage"), row.get("candidate_kind")
+        if (not isinstance(source, str) or not re.fullmatch(r"[A-Z0-9_-]{1,128}", source)
+                or not isinstance(stage, str) or stage not in stages
+                or row.get("proposed_stage") != stages[stage]
+                or kind not in ("strategy", "model", "hybrid")
+                or type(row.get("review_ready")) is not bool):
+            raise RuntimeError("promotion census candidate stage/source invalid")
+        counts[stage] += 1
+        rows.append({key: row[key] for key in ("candidate_id", "candidate_digest", "evidence_digest",
+                     "source", "candidate_kind", "current_stage", "proposed_stage", "review_ready")})
+    return {"candidate_snapshot_generated_at_utc": stamp, "candidate_count": len(rows),
+            "stage_counts": counts, "review_ready_count": sum(row["review_ready"] for row in rows),
+            "decision_record_count": len(decisions), "candidates": rows,
+            "producer_identity_independently_verified": False,
+            "projection_count_only": True,
+            "completed_trade_count": None, "broker_paper_fill_count": None}
+
+
+def _aad(*, request_id: str, recipient_key_id: str, schema: str = ENVELOPE_SCHEMA) -> bytes:
     return json.dumps(
         {
-            "schema": ENVELOPE_SCHEMA,
+            "schema": schema,
             "request_id": request_id,
             "recipient_key_id": recipient_key_id,
         },
@@ -128,9 +197,19 @@ def encrypt_machine_read(
     request: Mapping[str, Any],
     *,
     output_dir: str | Path,
+    observed_run_id: str | None = None,
+    observed_workflow_sha: str | None = None,
 ) -> dict[str, Any]:
     request_id, recipient_raw, recipient_key_id = validate_request(request)
-    snapshot = validate_machine_read(machine_read)
+    scope = read_scope(request)
+    envelope_schema = ENVELOPE_SCHEMA if scope == "operator_snapshot" else PROMOTION_ENVELOPE_SCHEMA
+    if scope == "promotion_census":
+        if (not isinstance(observed_run_id, str) or not re.fullmatch(r"[0-9]{1,24}", observed_run_id)
+                or not isinstance(observed_workflow_sha, str) or not re.fullmatch(r"[a-f0-9]{40}", observed_workflow_sha)):
+            raise RuntimeError("promotion bridge workflow observation identity missing")
+        census = validate_promotion_census(machine_read)
+    else:
+        snapshot = validate_machine_read(machine_read)
     reader = machine_read.get("reader") if isinstance(machine_read.get("reader"), Mapping) else {}
 
     payload = {
@@ -143,10 +222,22 @@ def encrypt_machine_read(
             "reader_workflow_ref": reader.get("workflow_ref"),
             "reader_run_id": reader.get("run_id"),
         },
-        "snapshot": snapshot,
+        "snapshot": snapshot if scope == "operator_snapshot" else None,
         "broker_mutation_authority": False,
         "live_execution_allowed": False,
     }
+    if scope == "promotion_census":
+        # Machine promotion projection lacks returned reader/publisher metadata.
+        # Bind the trusted bridge invocation, not a claimed remote attestation.
+        payload = {"schema": PROMOTION_PAYLOAD_SCHEMA, "request_id": request_id,
+                   "generated_at_utc": _iso_now(), "read_scope": scope,
+                   "source": {"endpoint": READ_ENDPOINTS[scope], "bridge_run_id": observed_run_id,
+                              "bridge_workflow_sha": observed_workflow_sha,
+                              "reader_workflow_ref": EXPECTED_WORKFLOW_REF,
+                              "canonicalized_machine_payload_sha256": hashlib.sha256(json.dumps(
+                                  machine_read, sort_keys=True, separators=(",", ":")).encode()).hexdigest()},
+                   "promotion_census": census, "broker_mutation_authority": False,
+                   "selected_runtime_write": False, "live_execution_allowed": False}
     plaintext = json.dumps(
         payload,
         sort_keys=True,
@@ -158,7 +249,7 @@ def encrypt_machine_read(
         serialization.Encoding.Raw,
         serialization.PublicFormat.Raw,
     )
-    aad = _aad(request_id=request_id, recipient_key_id=recipient_key_id)
+    aad = _aad(request_id=request_id, recipient_key_id=recipient_key_id, schema=envelope_schema)
     shared = sender.exchange(x25519.X25519PublicKey.from_public_bytes(recipient_raw))
     key = HKDF(
         algorithm=hashes.SHA256(),
@@ -190,7 +281,7 @@ def encrypt_machine_read(
         )
 
     envelope = {
-        "schema": ENVELOPE_SCHEMA,
+        "schema": envelope_schema,
         "request_id": request_id,
         "generated_at_utc": _iso_now(),
         "recipient_key_id": recipient_key_id,
@@ -212,20 +303,31 @@ def encrypt_machine_read(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--machine-read", required=True)
+    parser.add_argument("--print-endpoint", action="store_true")
+    parser.add_argument("--machine-read")
+    parser.add_argument("--observed-run-id")
+    parser.add_argument("--observed-workflow-sha")
     parser.add_argument("--request", required=True)
-    parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--output-dir")
     args = parser.parse_args()
 
+    request = _load(args.request)
+    validate_request(request)
+    if args.print_endpoint:
+        print(READ_ENDPOINTS[read_scope(request)])
+        return 0
+    if not args.machine_read or not args.output_dir:
+        parser.error("machine-read and output-dir required for encryption")
     envelope = encrypt_machine_read(
-        _load(args.machine_read),
-        _load(args.request),
-        output_dir=args.output_dir,
+        _load(args.machine_read), request, output_dir=args.output_dir,
+        observed_run_id=args.observed_run_id, observed_workflow_sha=args.observed_workflow_sha,
     )
     print(
         json.dumps(
             {
-                "schema": "mmibkr.operator_snapshot_read_bridge_receipt.v1",
+                "schema": ("mmibkr.promotion_census_read_bridge_receipt.v1"
+                           if envelope["schema"] == PROMOTION_ENVELOPE_SCHEMA
+                           else "mmibkr.operator_snapshot_read_bridge_receipt.v1"),
                 "request_id": envelope["request_id"],
                 "recipient_key_id": envelope["recipient_key_id"],
                 "ciphertext_sha256": envelope["ciphertext_sha256"],
