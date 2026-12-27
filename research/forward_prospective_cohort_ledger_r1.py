@@ -253,12 +253,25 @@ def _new_cohort(adapter: dict[str, Any], adapter_sha256: str, registered_at: str
         raise RuntimeError("FORWARD_COHORT_TICKER_BOOK_GROSS_INVALID")
     ticker_weights = {k: v / gross for k, v in raw_weights.items()}
     prediction_source = signal.get("predicted_fixed20_net_value_bps")
-    # Every funded positive ticker must have exactly one frozen prediction;
-    # partial prediction maps silently shrink forward calibration denominators.
-    if not isinstance(prediction_source, dict) or set(prediction_source) != set(positive):
+    # The native adapter freezes the entire 13-name forecast universe,
+    # including non-funded names. Keep the funded positive projection exact;
+    # validate every declared prediction without accepting a foreign/partial map.
+    full_native = adapter.get("schema") == ADAPTER_SCHEMA or "universe_count" in signal
+    expected_predictions = FROZEN_SEMICONDUCTOR_UNIVERSE if full_native else set(positive)
+    if (
+        not isinstance(prediction_source, dict)
+        or set(prediction_source) != expected_predictions
+        or not set(positive).issubset(expected_predictions)
+        or (full_native and (
+            type(signal.get("universe_count")) is not int
+            or signal["universe_count"] != len(FROZEN_SEMICONDUCTOR_UNIVERSE)
+            or type(signal.get("positive_count")) is not int
+            or signal["positive_count"] != len(positive)
+        ))
+    ):
         raise RuntimeError("FORWARD_COHORT_PREDICTION_SYMBOL_MISMATCH")
     predictions: dict[str, float] = {}
-    for symbol in positive:
+    for symbol in prediction_source:
         raw_prediction = prediction_source[symbol]
         if isinstance(raw_prediction, bool):
             raise RuntimeError("FORWARD_COHORT_PREDICTION_INVALID")
@@ -1405,6 +1418,42 @@ def self_test() -> None:
             raise AssertionError("partial/foreign frozen prediction population admitted")
         except RuntimeError as exc:
             assert "FORWARD_COHORT_PREDICTION_SYMBOL_MISMATCH" in str(exc)
+
+    # Actual adapter shape contains the full frozen 13-name forecast map;
+    # only the explicitly admitted positive subset belongs in the funded book.
+    full_adapter = json.loads(json.dumps(weight_adapter))
+    full_adapter["schema"] = ADAPTER_SCHEMA
+    full_adapter["signal"].update({
+        "positive_symbols": ["AMAT", "APH"], "positive_count": 2,
+        "universe_count": 13, "positive_breadth": 2 / 13,
+        "predicted_fixed20_net_value_bps": {
+            symbol: 100.0 if symbol in {"AMAT", "APH"} else -10.0
+            for symbol in sorted(FROZEN_SEMICONDUCTOR_UNIVERSE)
+        },
+    })
+    full_adapter["paper_action"]["ticker_book"]["cohort_target_weights_nav"] = {
+        "AMAT": 0.02, "APH": 0.03
+    }
+    funded = _new_cohort(full_adapter, "full-test", "2026-10-01T00:00:00Z")
+    assert funded["symbols"] == ["AMAT", "APH"]
+    assert set(funded["predicted_fixed20_net_value_bps"]) == {"AMAT", "APH"}
+    assert all(math.isclose(funded["ticker_book_weights_within_cohort"][k], v) for k, v in {"AMAT": 0.4, "APH": 0.6}.items())
+    for mutation in ("missing_negative", "foreign", "nonfinite_negative", "wrong_count"):
+        bad = json.loads(json.dumps(full_adapter))
+        values = bad["signal"]["predicted_fixed20_net_value_bps"]
+        if mutation == "missing_negative":
+            del values["TXN"]
+        elif mutation == "foreign":
+            values["FOREIGN"] = 1.0
+        elif mutation == "nonfinite_negative":
+            values["TXN"] = float("nan")
+        else:
+            bad["signal"]["universe_count"] = 12
+        try:
+            _new_cohort(bad, "full-test", "2026-10-01T00:00:00Z")
+            raise AssertionError("invalid full forecast population admitted")
+        except RuntimeError as exc:
+            assert "FORWARD_COHORT_PREDICTION_" in str(exc)
 
     # Duplicate prior cohort IDs must never silently replace the original
     # first-seen registration clock, even if the later row is otherwise valid.
