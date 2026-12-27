@@ -29,6 +29,8 @@ on:
       - 'research/forward_bundle_publish_guard_r1.py'
       - 'research/forward_scoreboard_history_r1.py'
       - 'research/p438_semiconductor_forward_mtd_r1.py'
+      - 'research/p438_alpaca_sip_ingress_r1.py'
+      - 'tests/test_p438_alpaca_sip_ingress_r1.py'
       - 'research/forward_p249_p266_shadow_r1.py'
       - 'research/p279_p249_p266_forward_shadow_observer_r1.py'
       - 'tests/test_p279_forward_gap_continuity.py'
@@ -55,6 +57,8 @@ on:
       - 'research/forward_bundle_publish_guard_r1.py'
       - 'research/forward_scoreboard_history_r1.py'
       - 'research/p438_semiconductor_forward_mtd_r1.py'
+      - 'research/p438_alpaca_sip_ingress_r1.py'
+      - 'tests/test_p438_alpaca_sip_ingress_r1.py'
       - 'research/current/native_adapters/*.json'
       - 'research/current/p160_forward_observation_r1.json'
       - 'research/current/currency_hedge_mechanism_forward_r1.json'
@@ -92,6 +96,7 @@ jobs:
       - run: python research/forward_scoreboard_lineage_r1.py --self-test
       - run: python -m pip install --disable-pip-version-check pandas==2.3.2
       - run: python research/forward_prospective_cohort_ledger_r1.py --self-test
+      - run: python -m unittest discover -s tests -p 'test_p438_alpaca_sip_ingress_r1.py' -v
       - run: python -m unittest discover -s tests -p 'test_forward_same_run_core_r1.py' -v
       - run: python -m unittest discover -s tests -p 'test_forward_current_ledger_selector_r1.py' -v
       - run: python -m unittest discover -s tests -p 'test_p160_frozen_oct2026_forward_nav_consumer_r1.py' -v
