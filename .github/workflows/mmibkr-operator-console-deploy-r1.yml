@@ -3,10 +3,14 @@ name: MM-IBKR Operator Console Deploy R1
 on:
   workflow_dispatch:
     inputs:
-      source_sha:
-        description: Exact accepted private MM-IBKR source SHA containing the Bot Console
+      release_ack:
+        description: Explicit owner release acknowledgement without exposing private source identity
         required: true
-        default: f6f6dcdcbad3df8c5d50cab5ac2652b4781a648d
+        default: false
+        type: boolean
+      source_sha:
+        description: Optional legacy source pin; leave blank to use the protected owner-approved source
+        required: false
         type: string
   # Mainline source changes are review/CI only. Only an explicit release fire
   # marker or owner workflow_dispatch can request an Access-locked deploy.
@@ -26,6 +30,7 @@ on:
       - 'tests/pi_owner_root_release_transport_contract.mjs'
       - 'tests/test_mmibkr_operator_console_access_reconcile_v1.py'
       - 'tests/test_mmibkr_operator_console_deploy_token_route_v1.py'
+      - 'tests/test_mmibkr_operator_console_pi_predeploy_gate_r1.py'
       - 'scripts/mmibkr_operator_console_deploy_token_route_v1.py'
       - 'tests/test_fleet_source_vault_contract_v1.py'
       - 'scripts/private_web_capsule_consumer_v1.py'
@@ -44,7 +49,6 @@ concurrency:
 
 env:
   FLEET_AUTHORITY_BASE: https://fleet-authority.slenderiq.workers.dev
-  CANONICAL_PRIVATE_SOURCE_SHA: f6f6dcdcbad3df8c5d50cab5ac2652b4781a648d
   OPERATOR_CONSOLE_URL: https://mmibkr-operator-console.slenderiq.workers.dev
 
 jobs:
@@ -90,6 +94,7 @@ jobs:
             tests.test_mmibkr_operator_console_worker_v1 \
             tests.test_mmibkr_operator_console_access_reconcile_v1 \
             tests.test_mmibkr_operator_console_deploy_token_route_v1 \
+            tests.test_mmibkr_operator_console_pi_predeploy_gate_r1 \
             tests.test_fleet_source_vault_contract_v1
           mkdir -p cloudflare/operator-console/dist
           printf '%s\n' '<!doctype html><title>MM-IBKR locked operator console</title>' > cloudflare/operator-console/dist/index.html
@@ -121,6 +126,8 @@ jobs:
           node-version: '22'
 
       - name: Resolve accepted console source
+        env:
+          CANONICAL_PRIVATE_SOURCE_SHA: ${{ secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN }}
         shell: bash
         run: |
           set -euo pipefail
@@ -138,7 +145,10 @@ jobs:
               private_web_id = str(node.get('private_web_capsule_id') or '').strip()
           else:
               event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
-              requested = str((event.get('inputs') or {}).get('source_sha') or '').strip().lower()
+              inputs = event.get('inputs') or {}
+              if inputs.get('release_ack') not in (True, 'true'):
+                  raise SystemExit('operator-console explicit release acknowledgement missing')
+              requested = str(inputs.get('source_sha') or canonical).strip().lower()
               private_web_id = ''
 
           if private_web_id and not __import__('re').fullmatch(r'[a-z0-9][a-z0-9-]{15,63}', private_web_id):
@@ -147,18 +157,21 @@ jobs:
               raise SystemExit('operator-console deployment source must equal canonical accepted SHA')
           if len(canonical) != 40 or any(ch not in '0123456789abcdef' for ch in canonical):
               raise SystemExit('canonical source SHA invalid')
+          # Defense in depth: the provider secret is independently masked before any later step.
+          print('::add-mask::' + canonical)
           with Path(os.environ['GITHUB_ENV']).open('a', encoding='utf-8') as fh:
               fh.write('REQUEST_SOURCE_SHA=' + canonical + '\n')
               fh.write('CC_PRIVATE_WEB_FIRE_REQUESTED=' + ('1' if private_web_id else '0') + '\n')
               if private_web_id:
                   fh.write('CC_PRIVATE_WEB_FIRE_CAPSULE_ID=' + private_web_id + '\n')
-          print('MMIBKR_OPERATOR_CONSOLE_SOURCE=' + canonical)
+          print('MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN_VALIDATED=1')
           print('CC_PRIVATE_WEB_FIRE_MODE=' + ('ENCRYPTED_OVERLAY_REQUESTED' if private_web_id else 'INCUMBENT_ONLY'))
           PY
 
       - name: Require owner-approved exact operator-console release source
         env:
-          MMIBKR_OPERATOR_CONSOLE_APPROVED_SOURCE_SHA: ${{ vars.MMIBKR_OPERATOR_CONSOLE_APPROVED_SOURCE_SHA }}
+          MMIBKR_OPERATOR_CONSOLE_OWNER_PIN_MATCH: ${{ vars.MMIBKR_OPERATOR_CONSOLE_APPROVED_SOURCE_SHA == secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN && secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN != '' }}
+          MMIBKR_OPERATOR_CONSOLE_RELEASE_PIN_MATCH: ${{ vars.MMIBKR_OPERATOR_CONSOLE_RELEASE_APPROVED_SHA == secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN && secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN != '' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -167,12 +180,14 @@ jobs:
           import re
 
           expected = os.environ['REQUEST_SOURCE_SHA'].strip()
-          approved = os.environ.get('MMIBKR_OPERATOR_CONSOLE_APPROVED_SOURCE_SHA', '').strip()
-          if not re.fullmatch(r'[0-9a-f]{40}', approved):
+          if not re.fullmatch(r'[0-9a-f]{40}', expected):
               raise SystemExit('MMIBKR_OPERATOR_CONSOLE_OWNER_RELEASE_APPROVAL_MISSING_OR_INVALID=1')
-          if approved != expected:
+          if os.environ.get('MMIBKR_OPERATOR_CONSOLE_OWNER_PIN_MATCH', '').lower() != 'true':
               raise SystemExit('MMIBKR_OPERATOR_CONSOLE_OWNER_RELEASE_SOURCE_MISMATCH=1')
           print('MMIBKR_OPERATOR_CONSOLE_OWNER_RELEASE_APPROVED=1')
+          if os.environ.get('MMIBKR_OPERATOR_CONSOLE_RELEASE_PIN_MATCH', '').lower() != 'true':
+              raise SystemExit('MMIBKR_OPERATOR_CONSOLE_RELEASE_AUTHORIZATION_SOURCE_MISMATCH=1')
+          print('MMIBKR_OPERATOR_CONSOLE_RELEASE_AUTHORIZED=1')
           PY
 
       - name: Materialize accepted private source from reusable encrypted vault
@@ -182,7 +197,7 @@ jobs:
           umask 077
           python -m pip install --disable-pip-version-check cryptography==46.0.1
           mkdir -p "$RUNNER_TEMP/mmibkr-operator-console-source"
-          python scripts/mmibkr_source_vault_consumer_v1.py \
+          if ! python scripts/mmibkr_source_vault_consumer_v1.py \
             --authority-base "$FLEET_AUTHORITY_BASE" \
             --run-id "$GITHUB_RUN_ID" \
             --source-sha "$REQUEST_SOURCE_SHA" \
@@ -190,7 +205,11 @@ jobs:
             --public-branch mmibkr-source-vault \
             --destination "$RUNNER_TEMP/mmibkr-operator-console-source/extracted" \
             --archive-output "$RUNNER_TEMP/mmibkr-operator-console-source/source.tar.gz" \
-            --output "$RUNNER_TEMP/mmibkr-operator-console-source/materialization.json"
+            --output "$RUNNER_TEMP/mmibkr-operator-console-source/materialization.json" \
+            >"$RUNNER_TEMP/mmibkr-operator-console-source/materialization.stdout" 2>&1; then
+            echo 'MMIBKR_OPERATOR_CONSOLE_VAULT_SOURCE_FAILED=1'
+            exit 56
+          fi
 
           python - <<'PY'
           import json, os
@@ -244,6 +263,36 @@ jobs:
             exit 41
           fi
           echo 'MMIBKR_OPERATOR_CONSOLE_BUILD=PASS'
+
+      # The selected UI can contain a signed Pi bot status card. Its owner
+      # pin and private source binding MUST pass BEFORE Access reconciliation
+      # or Wrangler deploy, not only at later secret-put steps.
+      - name: Preflight bot-source permissions BEFORE Cloudflare mutations
+        shell: bash
+        env:
+          MMIBKR_PI_BOT_PUBLISHER_APPROVED_SHA: ${{ vars.MMIBKR_PI_BOT_PUBLISHER_APPROVED_SHA }}
+          PI_OUTBOX_OPAQUE_BINDING_ID: ${{ secrets.PI_OUTBOX_OPAQUE_BINDING_ID }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY_PI_PREFLIGHT'
+          import os, re
+          from pathlib import Path
+          ui = Path(os.environ['RUNNER_TEMP']) / 'mmibkr-operator-console-source' / 'extracted' / 'mm-ibkr' / 'ui-react'
+          has_card = (ui / 'src' / 'components' / 'PiBotLiveStatusCard.jsx').is_file()
+          approved = os.environ.get('MMIBKR_PI_BOT_PUBLISHER_APPROVED_SHA', '').strip()
+          source = os.environ.get('PI_OUTBOX_OPAQUE_BINDING_ID', '').strip()
+          if has_card and not approved:
+              raise SystemExit('MMIBKR_PI_BOT_PREDEPLOY_OWNER_PIN_MISSING=1')
+          if has_card and not source:
+              raise SystemExit('MMIBKR_PI_BOT_PREDEPLOY_PRIVATE_BINDING_MISSING=1')
+          if approved and not re.fullmatch(r'[0-9a-f]{40}', approved):
+              raise SystemExit('MMIBKR_PI_BOT_PREDEPLOY_OWNER_PIN_INVALID=1')
+          if source and not re.fullmatch(r'[A-Za-z0-9_-]{24,128}', source):
+              raise SystemExit('MMIBKR_PI_BOT_PREDEPLOY_PRIVATE_BINDING_INVALID=1')
+          print('MMIBKR_PI_BOT_PREDEPLOY_IDENTITY_GATE=PASS')
+          print('MMIBKR_PI_BOT_PREDEPLOY_CARD_PRESENT=' + ('1' if has_card else '0'))
+          print('MMIBKR_PI_BOT_PREDEPLOY_CLOUDFLARE_MUTATIONS=0')
+          PY_PI_PREFLIGHT
 
       - name: Compose only independently owner-approved encrypted private web overlay
         env:
@@ -989,11 +1038,11 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.deploy_auth.outputs.route == 'scoped_r2' && secrets.CLOUDFLARE_DEPLOY_TOKEN_R2 || secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING: ${{ secrets.MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING }}
+          PI_OUTBOX_OPAQUE_BINDING_ID: ${{ secrets.PI_OUTBOX_OPAQUE_BINDING_ID }}
         shell: bash
         run: |
           set -euo pipefail
-          source_binding="${MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING:-}"
+          source_binding="${PI_OUTBOX_OPAQUE_BINDING_ID:-}"
           if [ -f "$RUNNER_TEMP/mmibkr-operator-console-source/extracted/mm-ibkr/ui-react/src/components/PiBotLiveStatusCard.jsx" ] && [ -z "$source_binding" ]; then
             echo 'MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING_MISSING=1'
             exit 48
@@ -1002,25 +1051,12 @@ jobs:
             echo 'MMIBKR_PI_BOT_PRIVATE_SOURCE=NOT_ADMITTED'
             exit 0
           fi
-          python - <<'PY_PI_SOURCE'
-          import json, os, re
-          raw = os.environ['MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING']
-          if len(raw)>1024 or len(raw)<24 or any(c in raw for c in '\r\n\0'):
-              raise SystemExit('MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING_INVALID=1')
-          try:
-              node=json.loads(raw)
-          except (TypeError, ValueError):
-              raise SystemExit('MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING_INVALID=1') from None
-          required={'repository','ref','root_observation_prefix','typed_result_prefix'}
-          if not isinstance(node,dict) or set(node)!=required or not isinstance(node['repository'],str) or not isinstance(node['ref'],str) or not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',node['repository']) or not re.fullmatch(r'[A-Za-z0-9._/-]{1,120}',node['ref']):
-              raise SystemExit('MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING_INVALID=1')
-          for k in ('root_observation_prefix','typed_result_prefix'):
-              p=node[k]
-              if not isinstance(p,str) or len(p)>160 or not re.fullmatch(r'[A-Za-z0-9._/-]+/',p) or p.startswith('/') or '..' in p or '//' in p:
-                  raise SystemExit('MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING_INVALID=1')
-          print('MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING_VALID=1')
-          PY_PI_SOURCE
-          printf '%s' "$source_binding" | npx --yes wrangler@4.131.2 secret put PI_BOT_PRIVATE_SOURCE_BINDING --config cloudflare/operator-console/wrangler.jsonc >/dev/null
+          if [[ ! "$source_binding" =~ ^[A-Za-z0-9_-]{24,128}$ ]]; then
+            echo 'MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING_INVALID=1'
+            exit 48
+          fi
+          echo 'MMIBKR_PI_BOT_PRIVATE_SOURCE_BINDING_VALID=1'
+          printf '%s' "$source_binding" | npx --yes wrangler@4.131.2 secret put PI_BOT_OPAQUE_SOURCE_BINDING_ID --config cloudflare/operator-console/wrangler.jsonc >/dev/null
           echo 'MMIBKR_PI_BOT_PRIVATE_SOURCE_BOUND=1'
 
       - name: Prove unauthenticated surface fails closed
@@ -1245,6 +1281,8 @@ jobs:
         if: ${{ success() }}
         env:
           MMIBKR_WORKER_DEPLOY_CREDENTIAL_ROUTE: ${{ steps.deploy_auth.outputs.route }}
+          GH_TOKEN: ${{ github.token }}
+          EXCHANGE_REF: rendezvous-exchange
         shell: bash
         run: |
           set -euo pipefail
@@ -1264,7 +1302,8 @@ jobs:
               "access_reconciliation_credential": (
                   "legacy_access_capable_token" if access_configured else "not_exercised"
               ),
-              "source_sha": os.environ.get("REQUEST_SOURCE_SHA", ""),
+              "source_sha": None,
+              "private_source_pin_verified": True,
               "control_plane_pass": True,
               "access_reconciliation_step_completed": access_configured,
               "access_reconciliation_state": (
@@ -1274,15 +1313,27 @@ jobs:
               "private_source_destroy_step_pending": True,
               "secret_included": False,
           }
-          out = Path("rendezvous/receipts/mmibkr-operator-console-deploy-r2.json")
-          out.parent.mkdir(parents=True, exist_ok=True)
+          out = Path(os.environ["RUNNER_TEMP"]) / "mmibkr-operator-console-deploy-r2.json"
           out.write_text(json.dumps(node, indent=2, sort_keys=True) + "\n", encoding="utf-8")
           PY
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add rendezvous/receipts/mmibkr-operator-console-deploy-r2.json
-          git commit -m 'deploy: publish MM operator console R2 receipt' || true
-          git push
+          # Use the existing public sanitized receipt exchange, NOT main.
+          # A main receipt commit would invalidate the exact OIDC publisher SHA
+          # bound earlier in this deployment. Historical main receipt is left intact;
+          # current per-run/attempt custody is append-only on the exchange.
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]{4,24}$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]{1,6}$ ]]
+          receipt="$RUNNER_TEMP/mmibkr-operator-console-deploy-r2.json"
+          receipt_path="rendezvous/receipts/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-mmibkr-operator-console-deploy-r2.json"
+          content="$(base64 -w0 "$receipt")"
+          gh api --hostname github.com --method PUT "/repos/$GITHUB_REPOSITORY/contents/$receipt_path" \
+            -f "message=deploy: publish scoped R2 MM operator console receipt" \
+            -f "content=$content" \
+            -f "branch=$EXCHANGE_REF" >/dev/null
+          gh api --hostname github.com --method GET "/repos/$GITHUB_REPOSITORY/contents/$receipt_path" \
+            -f "ref=$EXCHANGE_REF" --jq '.content' | base64 -d >"$RUNNER_TEMP/mmibkr-operator-console-deploy-receipt-readback.json"
+          cmp -s "$receipt" "$RUNNER_TEMP/mmibkr-operator-console-deploy-receipt-readback.json"
+          echo "MMIBKR_OPERATOR_CONSOLE_DEPLOY_RECEIPT_REF=$EXCHANGE_REF"
+          echo "MMIBKR_OPERATOR_CONSOLE_DEPLOY_RECEIPT_PATH=$receipt_path"
+          echo 'MMIBKR_OPERATOR_CONSOLE_DEPLOY_RECEIPT_EXACT_READBACK=1'
 
       - name: Destroy private deployment source
         if: always()

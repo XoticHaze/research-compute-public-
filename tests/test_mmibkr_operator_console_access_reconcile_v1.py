@@ -247,6 +247,14 @@ class OperatorConsoleAccessReconcileTests(unittest.TestCase):
         receipt_step = text.split(
             "      - name: Publish scoped R2 MM deployment receipt", 1
         )[1].split("      - name: Destroy private deployment source", 1)[0]
+        self.assertIn("EXCHANGE_REF: rendezvous-exchange", receipt_step)
+        self.assertIn('branch=$EXCHANGE_REF', receipt_step)
+        self.assertIn('ref=$EXCHANGE_REF', receipt_step)
+        self.assertIn('$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-mmibkr-operator-console-deploy-r2.json', receipt_step)
+        self.assertIn('MMIBKR_OPERATOR_CONSOLE_DEPLOY_RECEIPT_REF=$EXCHANGE_REF', receipt_step)
+        self.assertIn('MMIBKR_OPERATOR_CONSOLE_DEPLOY_RECEIPT_EXACT_READBACK=1', receipt_step)
+        self.assertNotIn("git push", receipt_step)
+        self.assertNotIn("git commit", receipt_step)
         script = textwrap.dedent(
             receipt_step.split("          python - <<'PY'\n", 1)[1]
             .split("\n          PY", 1)[0]
@@ -255,6 +263,7 @@ class OperatorConsoleAccessReconcileTests(unittest.TestCase):
             with self.subTest(configured=configured), tempfile.TemporaryDirectory() as td:
                 env = dict(os.environ)
                 env["REQUEST_SOURCE_SHA"] = "a" * 40
+                env["RUNNER_TEMP"] = td
                 env["CLOUDFLARE_DEPLOY_TOKEN_R2"] = "synthetic-scoped-token"
                 env.pop("MMIBKR_ACCESS_AUD", None)
                 env.pop("MMIBKR_ACCESS_TEAM_DOMAIN", None)
@@ -267,9 +276,12 @@ class OperatorConsoleAccessReconcileTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 receipt = json.loads(
-                    (Path(td) / "rendezvous/receipts/mmibkr-operator-console-deploy-r2.json")
+                    (Path(td) / "mmibkr-operator-console-deploy-r2.json")
                     .read_text(encoding="utf-8")
                 )
+                self.assertIsNone(receipt["source_sha"])
+                self.assertIs(receipt["private_source_pin_verified"], True)
+                self.assertNotIn("a" * 40, json.dumps(receipt))
                 self.assertIs(receipt["access_reconciliation_step_completed"], configured)
                 self.assertEqual(
                     receipt["access_reconciliation_state"],
@@ -298,16 +310,25 @@ class OperatorConsoleAccessReconcileTests(unittest.TestCase):
         script = textwrap.dedent(
             block.split("          python - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
         )
-        for approved, permitted in (
-            (None, False), ("b" * 40, False), ("A" * 40, False), ("a" * 40, True),
+        self.assertIn(
+            "vars.MMIBKR_OPERATOR_CONSOLE_APPROVED_SOURCE_SHA == secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN",
+            block)
+        self.assertIn(
+            "vars.MMIBKR_OPERATOR_CONSOLE_RELEASE_APPROVED_SHA == secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN",
+            block)
+        for expected, owner_match, release_match, permitted in (
+            ("a" * 40, "", "true", False),
+            ("a" * 40, "false", "true", False),
+            ("a" * 40, "true", "", False),
+            ("a" * 40, "true", "false", False),
+            ("A" * 40, "true", "true", False),
+            ("a" * 40, "true", "true", True),
         ):
-            with self.subTest(approved=approved):
+            with self.subTest(owner_match=owner_match, release_match=release_match):
                 env = dict(os.environ)
-                env["REQUEST_SOURCE_SHA"] = "a" * 40
-                if approved is None:
-                    env.pop("MMIBKR_OPERATOR_CONSOLE_APPROVED_SOURCE_SHA", None)
-                else:
-                    env["MMIBKR_OPERATOR_CONSOLE_APPROVED_SOURCE_SHA"] = approved
+                env["REQUEST_SOURCE_SHA"] = expected
+                env["MMIBKR_OPERATOR_CONSOLE_OWNER_PIN_MATCH"] = owner_match
+                env["MMIBKR_OPERATOR_CONSOLE_RELEASE_PIN_MATCH"] = release_match
                 result = subprocess.run(
                     [sys.executable, "-c", script],
                     env=env, capture_output=True, text=True, check=False,
@@ -316,6 +337,7 @@ class OperatorConsoleAccessReconcileTests(unittest.TestCase):
                 self.assertNotIn("a" * 40, result.stdout + result.stderr)
                 if permitted:
                     self.assertIn("MMIBKR_OPERATOR_CONSOLE_OWNER_RELEASE_APPROVED=1", result.stdout)
+                    self.assertIn("MMIBKR_OPERATOR_CONSOLE_RELEASE_AUTHORIZED=1", result.stdout)
 
 
     def test_public_ci_omits_access_control_plane_ids(self):
