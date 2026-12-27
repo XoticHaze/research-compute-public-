@@ -102,6 +102,11 @@ jobs:
             "$oidc_url")"
           oidc_token="$(python -c 'import json,sys; print(json.load(sys.stdin)["value"])' <<<"$oidc_json")"
           unset oidc_json
+          endpoint="$(python scripts/mmibkr_operator_snapshot_read_bridge_v1.py --request "$REQUEST_PATH" --print-endpoint)"
+          case "$endpoint" in
+            /v1/operator-snapshot-read|/v1/promotion-review-read) ;;
+            *) exit 64 ;;
+          esac
           http_status="$(curl --silent --show-error \
             -D "$headers" \
             -o "$raw" \
@@ -109,7 +114,7 @@ jobs:
             -H "Authorization: Bearer $oidc_token" \
             -H 'Accept: application/json' \
             -H "X-MMIBKR-Caller-Run-Id: $CALLER_RUN_ID" \
-            "$OPERATOR_CONSOLE_URL/v1/operator-snapshot-read")"
+            "$OPERATOR_CONSOLE_URL$endpoint")"
           unset oidc_token
           chmod 600 "$raw" "$headers"
           content_type="$(awk 'BEGIN{IGNORECASE=1} /^content-type:/{gsub("\\r",""); sub(/^[^:]+:[[:space:]]*/,""); print; exit}' "$headers")"
@@ -151,6 +156,8 @@ jobs:
           python scripts/mmibkr_operator_snapshot_read_bridge_v1.py \
             --machine-read "$RUNNER_TEMP/mmibkr-operator-machine-read.json" \
             --request "$REQUEST_PATH" \
+            --observed-run-id "$GITHUB_RUN_ID" \
+            --observed-workflow-sha "$GITHUB_SHA" \
             --output-dir "$RUNNER_TEMP/mmibkr-operator-encrypted-return"
           rm -f "$RUNNER_TEMP/mmibkr-operator-machine-read.json"
 
