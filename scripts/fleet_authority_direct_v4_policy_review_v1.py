@@ -28,6 +28,16 @@ READBACK_SCHEMA="fleet_authority.deploy.r2.reviewed_v4_source_policy_readback.v1
 READBACK_OPERATION="readback_exact_fleet_v4_source_policy"
 OPERATION="stage_and_conditionally_promote_exact_fleet_v4_source_policy"
 CONFIRM="APPROVE_EXACT_FLEET_V4_POLICY_8674FDA3"
+READBACK_RUN=52328140661
+EXPECTED_ACTIVE_VERSION="4ba7319e091437077bd6b933ae27ec77a6f2135e7773d846534eee7a099d8fcb"
+EXPECTED_ACTIVE_DEPLOYMENT="c1b9235a4c7ef3d0b067fdaf4e96efcacc780d9ba2358fac9961c233faf7cd02"
+EXPECTED_PRIOR_LATEST="bac4abcf126ef27136bb291b3efbe40a1502fa35980123e352969766afd4f41a"
+EXPECTED_BINDINGS="e33ed33b379043619e93f55c2b5a4fbf7081101767f4dca9ac66d538a4693b7f"
+EXPECTED_NAMESPACE="cb71c182db40cae6a3461efb46454a89c67493469aa464996e06a19176711239"
+DIRECT_READBACK_PINS={"readback_run_id":READBACK_RUN,"active_version_sha256":EXPECTED_ACTIVE_VERSION,
+    "active_deployment_sha256":EXPECTED_ACTIVE_DEPLOYMENT,"prior_latest_version_sha256":EXPECTED_PRIOR_LATEST,
+    "binding_shape_sha256":EXPECTED_BINDINGS,"namespace_sha256":EXPECTED_NAMESPACE}
+
 UUID=re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SHA40=re.compile(r"[0-9a-f]{40}")
 MAX_REPLY=2*1024**2
@@ -51,10 +61,12 @@ def reviewed_marker(doc,now,scope="direct"):
     wanted_operation=OPERATION if scope=="direct" else READBACK_OPERATION
     permit_write=scope=="direct"
     required={"schema","operation","candidate_commit","candidate_policy_blob","base_source_commit","request_id","created_at","expires_at","stage_authorized","production_promote_authorized","legacy_fallback_authorized"}
+    if permit_write:required.update(DIRECT_READBACK_PINS)
     require(type(doc) is dict and set(doc)==required and doc["schema"]==wanted_schema and doc["operation"]==wanted_operation and
         doc["candidate_commit"]==CANDIDATE and doc["candidate_policy_blob"]==POLICY and doc["base_source_commit"]==BASE and
         doc["stage_authorized"] is permit_write and doc["production_promote_authorized"] is permit_write and
-        doc["legacy_fallback_authorized"] is False and type(doc["request_id"]) is str and
+        doc["legacy_fallback_authorized"] is False and
+        (not permit_write or all(doc.get(k)==v for k,v in DIRECT_READBACK_PINS.items())) and type(doc["request_id"]) is str and
         re.fullmatch(r"[A-Za-z0-9._-]{12,128}",doc["request_id"]),"EXACT_REVIEW_MARKER_HELD")
     a=dt.datetime.fromisoformat(doc["created_at"].replace("Z","+00:00"));z=dt.datetime.fromisoformat(doc["expires_at"].replace("Z","+00:00"))
     require(a.utcoffset() is not None and z.utcoffset() is not None and 0<(z-a).total_seconds()<=600 and
@@ -144,10 +156,24 @@ def active(token):
     require(type(rows) is list and len(rows)==1 and type(rows[0]) is dict,"FLEET_ACTIVE_SHAPE_HELD")
     row=rows[0];v=row.get("versions");require(uid(row.get("id")) and row.get("strategy")=="percentage" and type(v) is list and len(v)==1 and type(v[0]) is dict and uid(v[0].get("version_id")) and v[0].get("percentage")==100,"FLEET_ACTIVE_TRAFFIC_HELD")
     return row["id"],v[0]["version_id"]
-def catalog(token):
+def catalog_entries(token):
     rows=api("GET",LEGACY+"/versions?deployable=true",token).get("items")
     require(type(rows) is list and 1<=len(rows)<=100 and all(type(x) is dict and uid(x.get("id")) and type(x.get("number")) is int for x in rows),"FLEET_ROLLBACK_CATALOG_HELD")
-    return {x["id"] for x in rows}
+    result={x["id"]:x["number"] for x in rows}
+    require(len(result)==len(rows) and len(set(result.values()))==len(rows),"FLEET_CATALOGUE_DUPLICATE_HELD")
+    return result
+def catalog(token):return set(catalog_entries(token))
+
+def exact_review_predecessor(a,latest,entries):
+    require(digest(a[0])==EXPECTED_ACTIVE_DEPLOYMENT and digest(a[1])==EXPECTED_ACTIVE_VERSION and
+        uid(latest) and latest!=a[1] and digest(latest)==EXPECTED_PRIOR_LATEST and
+        a[1] in entries and latest in entries and entries[latest]==max(entries.values()),
+        "FLEET_EXACT_READBACK_PREDECESSOR_OR_LATEST_DRIFT_HELD")
+    # Provider documents only the 100 most recent versions are deployable;
+    # deployable=true ignores pagination. Hold ONLY when actual ordered
+    # catalogue shows another upload would remove active rollback eligibility.
+    require(len(entries)<100 or entries[a[1]]>min(entries.values()),"FLEET_ACTIVE_ROLLBACK_WOULD_LEAVE_DEPLOYABLE_CATALOGUE")
+
 def binding_identity(rows):
     require(type(rows) is list and 1<=len(rows)<=256 and all(type(x) is dict and type(x.get("name")) is str and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}",x["name"]) and type(x.get("type")) is str and re.fullmatch(r"[a-z][a-z0-9_]{0,63}",x["type"]) for x in rows),"FLEET_BINDINGS_HELD")
     found={x["name"]:x for x in rows};require(len(found)==len(rows) and "SOURCE_EXCHANGE" in found,"FLEET_SOURCE_EXCHANGE_HELD")
@@ -241,16 +267,22 @@ def main():
         if scope=="readback":
             readback(token,r)
             return
-        a=active(token);require(a[1] in catalog(token) and api("GET",MODERN+"/versions/latest",token).get("id")==a[1],"FLEET_LATEST_OR_ROLLBACK_HELD")
+        a=active(token);prior_latest=api("GET",MODERN+"/versions/latest",token).get("id");entries=catalog_entries(token)
+        exact_review_predecessor(a,prior_latest,entries)
+        prior=api("GET",MODERN+"/versions/"+prior_latest+"?include=modules",token)
+        prior_legacy=api("GET",LEGACY+"/versions/"+prior_latest,token)
+        require(prior.get("id")==prior_legacy.get("id")==prior_latest,"FLEET_PRIOR_OFFTRAFFIC_ID_HELD")
         latest=api("GET",MODERN+"/versions/"+a[1]+"?include=modules",token)
         legacy=api("GET",LEGACY+"/versions/"+a[1],token)
         require(latest.get("id")==legacy.get("id")==a[1] and type(legacy.get("resources")) is dict,"FLEET_PREDECESSOR_METADATA_HELD")
-        shape=binding_identity(latest.get("bindings"));require(binding_identity(legacy["resources"].get("bindings"))==shape,"FLEET_PREDECESSOR_BINDINGS_HELD")
+        shape=binding_identity(latest.get("bindings"));require(binding_identity(legacy["resources"].get("bindings"))==shape and digest(shape[0])==EXPECTED_BINDINGS and digest(shape[1])==EXPECTED_NAMESPACE,"FLEET_PREDECESSOR_BINDINGS_HELD")
         cfg=config(latest);runtime=legacy["resources"].get("script_runtime");require(type(runtime) is dict,"FLEET_RUNTIME_READBACK_HELD")
         base=Path(os.environ["RUNNER_TEMP"])/"fleet-v4-policy-review/base";candidate=base.parent/"candidate"
         name,modules=exact_candidate_modules(module_bytes(latest),base,candidate)
-        health();r.update(status="EXACT_ACTIVE_PREDECESSOR_VERIFIED",predecessor_deployment_sha256=digest(a[0]),predecessor_version_sha256=digest(a[1]),namespace_sha256=digest(shape[1]),binding_shape_sha256=digest(shape[0]),module_identity_verified=True)
-        require(active(token)==a and api("GET",MODERN+"/versions/latest",token).get("id")==a[1],"FLEET_PRECREATE_DRIFT_HELD")
+        health();r.update(status="EXACT_ACTIVE_PREDECESSOR_VERIFIED",predecessor_deployment_sha256=digest(a[0]),predecessor_version_sha256=digest(a[1]),namespace_sha256=digest(shape[1]),binding_shape_sha256=digest(shape[0]),module_identity_verified=True,prior_offtraffic_version_sha256=digest(prior_latest),prior_offtraffic_identity_verified=True,readback_run_id=READBACK_RUN)
+        observed_active=active(token);observed_latest=api("GET",MODERN+"/versions/latest",token).get("id");observed_entries=catalog_entries(token)
+        require(observed_active==a and observed_latest==prior_latest,"FLEET_PRECREATE_DRIFT_HELD")
+        exact_review_predecessor(observed_active,observed_latest,observed_entries)
         proof();payload={**cfg,"main_module":name,"modules":[{"name":k,"content_type":"application/javascript+module","content_base64":base64.b64encode(v).decode("ascii")} for k,v in sorted(modules.items())],"bindings":[{"name":n,"type":"inherit","version_id":a[1]} for n,_ in shape[0]]}
         r["version_create_attempted"]=True;created=api("POST",MODERN+"/versions?deploy=false",token,payload,status=(200,201))
         vid=created.get("id");require(uid(vid) and vid!=a[1],"FLEET_NEW_VERSION_HELD");r.update(status="VERSION_CREATED_READBACK_PENDING",candidate_version_sha256=digest(vid))
@@ -258,12 +290,12 @@ def main():
         require(active(token)==a,"FLEET_STAGE_TRAFFIC_CHANGED")
         v=api("GET",MODERN+"/versions/"+vid+"?include=modules",token);lv=api("GET",LEGACY+"/versions/"+vid,token)
         require(v.get("id")==lv.get("id")==vid and binding_identity(v.get("bindings"))==shape and binding_identity(lv["resources"].get("bindings"))==shape and config(v)==cfg and lv["resources"].get("script_runtime")==runtime and module_bytes(v)==modules and v.get("urls") in (None,[]),"FLEET_CANDIDATE_EXACT_READBACK_HELD")
-        require({vid,a[1]}<=catalog(token) and active(token)==a and api("GET",MODERN+"/versions/latest",token).get("id")==vid,"FLEET_PREPROMOTION_DRIFT_HELD")
-        proof();r.update(status="STAGED_EXACT_ROLLBACK_RETAINED",candidate_metadata_verified=True,predecessor_rollback_retained=True)
+        require({vid,a[1],prior_latest}<=catalog(token) and active(token)==a and api("GET",MODERN+"/versions/latest",token).get("id")==vid,"FLEET_PREPROMOTION_DRIFT_HELD")
+        proof();r.update(status="STAGED_EXACT_ROLLBACK_RETAINED",candidate_metadata_verified=True,predecessor_rollback_retained=True,prior_offtraffic_version_preserved=True)
         r["production_deployment_attempted"]=True
         result=api("POST",LEGACY+"/deployments",token,{"strategy":"percentage","versions":[{"version_id":vid,"percentage":100}]},status=(200,201))
         did=result.get("id");require(uid(did) and active(token)==(did,vid),"FLEET_PROMOTION_READBACK_HELD")
-        health();require({vid,a[1]}<=catalog(token) and active(token)==(did,vid),"FLEET_FINAL_ROLLBACK_TRAFFIC_HELD")
+        health();require({vid,a[1],prior_latest}<=catalog(token) and active(token)==(did,vid),"FLEET_FINAL_ROLLBACK_TRAFFIC_HELD")
         r.update(status="EXACT_CANDIDATE_100_HEALTH_ROLLBACK_VERIFIED",deployment_sha256=digest(did),health_verified=True)
     except Held as exc:r["reason"]=str(exc)
     except Exception:r["reason"]="FLEET_REVIEW_INDETERMINATE_OR_UNCLASSIFIED"
