@@ -71,10 +71,11 @@ def load_plan(path):
             doc.get("private_vault_manifest_sha256")=="0"*64 and
             type(doc.get("private_asset_count")) is int and 0<doc["private_asset_count"]<=20000 and
             type(doc.get("private_asset_bytes")) is int and 0<doc["private_asset_bytes"]<=64*1024**2 and
-            doc.get("consumer_signed_pair_verification")=="LATEST_FRESH_EXISTING_ENROLLED_KEY_READ_ONLY_NON_GATING_VISUAL" and
-            doc.get("reader_admission_approved") is False and doc.get("visual_only") is True and
-            doc.get("publisher_binding_policy")=="INHERIT_EXISTING_ACTIVE_UNCHANGED" and
-            all(doc.get(k) is False for k in ("publisher_enable_authorized","finance_enable_authorized","account_count_enable_authorized")))
+            doc.get("consumer_signed_pair_verification")=="LATEST_FRESH_EXISTING_ENROLLED_KEY_READ_ONLY_GROUPED_STATUS_COUNTS" and
+            doc.get("reader_admission_approved") is False and doc.get("visual_only") is False and
+            doc.get("publisher_binding_policy")=="REPLACE_EXACT_REUSABLE_STATUS_COUNTS_ONLY" and
+            doc.get("publisher_enable_authorized") is True and doc.get("account_count_enable_authorized") is True and
+            doc.get("finance_enable_authorized") is False)
     return doc
 
 def admit():
@@ -111,7 +112,9 @@ def admit():
             doc["private_review_selector_sha256"]!="0"*64 and
             doc["stage_authorized"] is True and doc["production_promote_authorized"] is True and
             doc["reader_admission_authorized"] is plan["reader_admission_approved"] and
-            all(doc[k] is False for k in ("publisher_enable_authorized","finance_enable_authorized","account_count_enable_authorized")) and
+            doc["publisher_enable_authorized"] is plan["publisher_enable_authorized"] is True and
+            doc["account_count_enable_authorized"] is plan["account_count_enable_authorized"] is True and
+            doc["finance_enable_authorized"] is False and
             type(doc["request_id"]) is str and re.fullmatch(r"[A-Za-z0-9._-]{12,128}",doc["request_id"]))
     created=dt.datetime.fromisoformat(doc["created_at"].replace("Z","+00:00"))
     expires=dt.datetime.fromisoformat(doc["expires_at"].replace("Z","+00:00"))
@@ -122,6 +125,8 @@ def admit():
     # secrets have been made available at this point.
     proof={"schema":"mmibkr.operator_console.grouped_v4_release.admission.v1","request_id":doc["request_id"],
            "public_source_anchor":anchor,"head":head,"plan_sha256":plan_hash,"reader_admission_authorized":doc["reader_admission_authorized"],
+           "publisher_enable_authorized":doc["publisher_enable_authorized"],"account_count_enable_authorized":doc["account_count_enable_authorized"],
+           "finance_enable_authorized":False,
            "run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"admitted_at":now.isoformat(),
            "private_review_selector_sha256":doc["private_review_selector_sha256"]}
     out=Path(os.environ["RUNNER_TEMP"])/"mmibkr-grouped-v4-admission.json"

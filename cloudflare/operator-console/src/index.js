@@ -217,13 +217,18 @@ async function verifyPiObservationPublisher(request, env) {
   if (claims.iss !== GITHUB_ISSUER
       || !claimAudience(claims).includes(GITHUB_AUDIENCE)
       || claims.repository_visibility !== 'public'
+      || String(claims.repository_id || '') !== '1358005162'
+      || String(claims.repository_owner_id || '') !== '152584286'
       || claims.runner_environment !== 'github-hosted'
-      || !['push', 'workflow_dispatch'].includes(String(claims.event_name || ''))
+      || !['schedule', 'workflow_dispatch'].includes(String(claims.event_name || ''))
       || String(claims.run_id || '') !== callerRunId
-      // Exact source identity is independently owner-pinned; workflow_ref alone is insufficient.
+      // Same existing fixed caller on main; only the independently owner-pinned
+      // reusable job may publish, regardless of unrelated caller-main changes.
       || !/^[0-9a-f]{40}$/.test(String(env.PI_OBSERVATION_PUBLISHER_APPROVED_SHA || ''))
-      || claims.workflow_sha !== env.PI_OBSERVATION_PUBLISHER_APPROVED_SHA
-      || claims.sha !== env.PI_OBSERVATION_PUBLISHER_APPROVED_SHA
+      || !/^[0-9a-f]{40}$/.test(String(claims.workflow_sha || ''))
+      || claims.sha !== claims.workflow_sha
+      || claims.job_workflow_sha !== env.PI_OBSERVATION_PUBLISHER_APPROVED_SHA
+      || claims.job_workflow_ref !== `XoticHaze/research-compute-public-/.github/workflows/mmibkr-pi-operator-bridge-immutable-r1.yml@${env.PI_OBSERVATION_PUBLISHER_APPROVED_SHA}`
       || !identityMatches(claims, PI_OBSERVATION_PUBLISHER)) {
     throw new Error('pi_publisher_identity_rejected');
   }
