@@ -1,4 +1,4 @@
-name: MM-IBKR exact grouped V4 release (held review source)
+name: MM-IBKR exact grouped V4 visual and status-count binding release
 on:
   workflow_call:
     secrets:
@@ -41,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ab593754c430d3e64b7bca2cdb7fad4f9fceb329
+          ref: 96ba6be45469fe96b48d645be9d57905eaf4127e
           path: trusted-v4-release
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -66,7 +66,7 @@ jobs:
           node-version: '22'
       - name: Require exact reviewed one-shot owner marker before private source or provider use
         env:
-          APPROVED_GROUPED_SOURCE_ANCHOR: ab593754c430d3e64b7bca2cdb7fad4f9fceb329
+          APPROVED_GROUPED_SOURCE_ANCHOR: 96ba6be45469fe96b48d645be9d57905eaf4127e
         run: python trusted-v4-release/scripts/mmibkr_operator_console_grouped_v4_release_guard_v1.py --admit
       - name: Require exact private source owner pins and disabled publication roles
         working-directory: trusted-v4-release
@@ -78,7 +78,7 @@ jobs:
           CC_ACCOUNT_COUNT_OWNER_ENABLED: ${{ vars.MMIBKR_PI_ACCOUNT_COUNT_ORIGIN_ENABLED }}
           CC_PRIVATE_WEB_RELEASE_REQUESTED: ${{ vars.CC_PRIVATE_WEB_RELEASE_REQUESTED }}
           CC_PRIVATE_WEB_OPAQUE_CAPSULE_ID: ${{ vars.CC_PRIVATE_WEB_OPAQUE_CAPSULE_ID }}
-          APPROVED_GROUPED_SOURCE_ANCHOR: ab593754c430d3e64b7bca2cdb7fad4f9fceb329
+          APPROVED_GROUPED_SOURCE_ANCHOR: 96ba6be45469fe96b48d645be9d57905eaf4127e
 
         shell: bash
         run: |
@@ -167,7 +167,7 @@ jobs:
           npm run build >"$RUNNER_TEMP/mmibkr-operator-console-source/build.stdout" 2>&1 || { echo 'V4_STAGE_BUILD_HELD'; exit 1; }
           test -s dist/index.html
           echo 'DIRECT_V4_STAGE_PRIVATE_ASSET_BUILD=PASS'
-      - name: Stage then conditionally promote exact reviewed V4 version
+      - name: Stage then conditionally promote exact reviewed V4 visual and status/count binding; flags OFF
         working-directory: trusted-v4-release
         env:
           CANONICAL_PRIVATE_SOURCE_SHA: ${{ secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN }}
@@ -177,7 +177,7 @@ jobs:
           CC_ACCOUNT_COUNT_OWNER_ENABLED: ${{ vars.MMIBKR_PI_ACCOUNT_COUNT_ORIGIN_ENABLED }}
           CC_PRIVATE_WEB_RELEASE_REQUESTED: ${{ vars.CC_PRIVATE_WEB_RELEASE_REQUESTED }}
           CC_PRIVATE_WEB_OPAQUE_CAPSULE_ID: ${{ vars.CC_PRIVATE_WEB_OPAQUE_CAPSULE_ID }}
-          APPROVED_GROUPED_SOURCE_ANCHOR: ab593754c430d3e64b7bca2cdb7fad4f9fceb329
+          APPROVED_GROUPED_SOURCE_ANCHOR: 96ba6be45469fe96b48d645be9d57905eaf4127e
 
           CC_CF_ORIGINAL_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CC_CF_R2_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_TOKEN_R2 }}

@@ -1577,7 +1577,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: XoticHaze/research-compute-public-/.github/workflows/mmibkr-operator-console-grouped-v4-release-r1.yml@df92937f816332c0c84f8c4286dd7c9d991750f4
+    uses: XoticHaze/research-compute-public-/.github/workflows/mmibkr-operator-console-grouped-v4-release-r1.yml@ff7f03296f1418ca09b51969114d6f2242858f38
     secrets:
       MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN: ${{ secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

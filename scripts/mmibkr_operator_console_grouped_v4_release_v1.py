@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Inert reviewed grouped V4 stage+conditional promotion; no role enable.
+"""Exact grouped V4 visual + read-only BOT/count publisher binding stage.
+Role settings stay disabled until the verified candidate is active.
 
 Reuse exact existing R2 stage/Access/deployment helpers. The immutable plan is
 held until visual/source/asset review fills exact hashes and owner admission.
@@ -20,7 +21,8 @@ SHA64=re.compile(r"[0-9a-f]{64}")
 SHA40=re.compile(r"[0-9a-f]{40}")
 CURRENT_VERSION="9ffa315438a5583e8fdc26ba6a10ceaea849cb76611389f040037a3c2cd2618e"
 CURRENT_DEPLOYMENT="3bcb37074110e77ad60eda97f33358ca36192e9deacd18824d519bf33b27f43b"
-PUBLISHER_R="9e3c1faff0384a5df5cca410be19183092f17ae9"
+PUBLISHER_R="9cb00c97d30b3bde627eb90052e745003a69a578"
+REVIEWED_PUBLISHER_INDEX_BLOB="2f849fe30abc2f0b319de44de1cad9b3032f80ce"
 READER_R="032fefe4cb3a0e24ef7d6d43676cbe9384b20f20"
 ORIGIN_COMMITMENT="7bbcb6e2b92a9479a463031734b24073587e9944bbcb589606cef1f237d06619"
 CURRENT_ADDITIONS=[("MMIBKR_FULL_V4_ROUTES_ADMITTED","plain_text"),
@@ -40,18 +42,24 @@ def admission(workspace):
             plan["current_production_deployment_sha256"]==CURRENT_DEPLOYMENT and
             plan["publisher_reusable_sha"]==PUBLISHER_R and plan["reader_reusable_sha"]==READER_R and
             plan["publisher_origin_commitment_sha256"]==ORIGIN_COMMITMENT and plan["reader_actor_id"]=="152584286" and
-            plan["reader_admission_approved"] is False and plan["visual_only"] is True and
-            plan["publisher_binding_policy"]=="INHERIT_EXISTING_ACTIVE_UNCHANGED",
+            plan["reader_admission_approved"] is False and plan["visual_only"] is False and
+            plan["publisher_binding_policy"]=="REPLACE_EXACT_REUSABLE_STATUS_COUNTS_ONLY" and
+            plan["publisher_enable_authorized"] is True and plan["account_count_enable_authorized"] is True and
+            plan["finance_enable_authorized"] is False,
             "GROUPED_PLAN_PIN_DRIFT")
     proof=json.loads((Path(os.environ["RUNNER_TEMP"])/"mmibkr-grouped-v4-admission.json").read_text())
     require(type(proof) is dict and set(proof)=={"schema","request_id","public_source_anchor","head","plan_sha256",
-            "reader_admission_authorized","run_id","run_attempt","admitted_at","private_review_selector_sha256"} and
+            "reader_admission_authorized","publisher_enable_authorized","account_count_enable_authorized","finance_enable_authorized",
+            "run_id","run_attempt","admitted_at","private_review_selector_sha256"} and
             proof["schema"]=="mmibkr.operator_console.grouped_v4_release.admission.v1" and
             proof["public_source_anchor"]==os.environ["APPROVED_GROUPED_SOURCE_ANCHOR"] and
             proof["head"]==os.environ["GITHUB_SHA"] and proof["run_id"]==os.environ["GITHUB_RUN_ID"] and
             proof["run_attempt"]==os.environ["GITHUB_RUN_ATTEMPT"]=="1" and
             proof["plan_sha256"]==hashlib.sha256(canonical(plan)).hexdigest() and
-            proof["reader_admission_authorized"] is plan["reader_admission_approved"] and
+            proof["reader_admission_authorized"] is plan["reader_admission_approved"] is False and
+            proof["publisher_enable_authorized"] is plan["publisher_enable_authorized"] is True and
+            proof["account_count_enable_authorized"] is plan["account_count_enable_authorized"] is True and
+            proof["finance_enable_authorized"] is False and
             type(proof["private_review_selector_sha256"]) is str and SHA64.fullmatch(proof["private_review_selector_sha256"]) and
             proof["private_review_selector_sha256"]!="0"*64,
             "GROUPED_OWNER_ADMISSION_PROOF_HELD")
@@ -157,7 +165,8 @@ def main():
        "predecessor_version_sha256":CURRENT_VERSION,"predecessor_deployment_sha256":CURRENT_DEPLOYMENT,
        "asset_session_attempted":False,"asset_upload_completed":False,"version_create_attempted":False,
        "production_deployment_attempted":False,"access_mutation_attempted":False,"publisher_enable_attempted":False,
-       "account_count_enable_attempted":False,"finance_enable_attempted":False,"actual_ui_served_verified":False}
+       "account_count_enable_attempted":False,"finance_enable_attempted":False,"actual_ui_served_verified":False,
+       "publisher_binding_update_attempted":False,"publisher_activation_pending":True,"reader_admission_approved":False}
     active=vid=token=did=None
     r["signed_bot_consumer_verification"]="HELD"
     try:
@@ -174,6 +183,7 @@ def main():
                 r["signed_bot_consumer_verification"]=check["status"]
         except Exception:
             pass
+        require(r["signed_bot_consumer_verification"]=="VERIFIED","GROUPED_EXISTING_ROOT_SIGNATURE_VERIFICATION_HELD")
         token=os.environ.get("CC_CF_R2_TOKEN","")
         require(os.environ.get("CC_CF_ORIGINAL_ACCOUNT")==m.ACCOUNT and bool(token) and
                 not os.environ.get("CLOUDFLARE_API_TOKEN") and not os.environ.get("CC_CF_LEGACY_TOKEN"),
@@ -184,24 +194,32 @@ def main():
         m.ACTIVE=CURRENT_VERSION; m.DEPLOYMENT=CURRENT_DEPLOYMENT
         active,shape,config,assets,access_host,access_identity,prior_latest,preserved=preflight(token)
         old_modules=dict(m.MODULE_BLOBS)
-        require(plan["public_module_blobs"]==old_modules,"GROUPED_VISUAL_ONLY_PUBLIC_MODULE_DRIFT")
+        expected_modules={**old_modules,"index.js":REVIEWED_PUBLISHER_INDEX_BLOB}
+        require(plan["public_module_blobs"]==expected_modules,"GROUPED_EXACT_PUBLISHER_MODULE_DRIFT")
+        # Active predecessor was verified against old modules before moving the
+        # exact expected map to the reviewed publisher-only successor.
+        m.MODULE_BLOBS=expected_modules
         modules=m.modules(workspace/"cloudflare/operator-console/src")
         r.update(status="EXACT_OWNER_PRIVATE_STREAM_ASSET_PREDECESSOR_VERIFIED",
                  private_source_stream_attestation_verified=True,private_asset_manifest_sha256=m.digest(manifest),
                  private_asset_count=len(manifest),private_asset_bytes=total,existing_access_verified=True,
-                 reader_admission_approved=False,publisher_binding_unchanged=True,visual_only=True)
+                 reader_admission_approved=False,publisher_binding_replacement_authorized=True,
+                 publisher_reusable_sha=PUBLISHER_R,visual_only=False,finance_enable_authorized=False)
         r["asset_session_attempted"]=True
         completion=m.upload_assets(token,manifest,files)
         r["asset_upload_completed"]=True
         require(m.active_deployment(token)==active and m.api("GET",m.MODERN+"/versions/latest",token).get("id")==prior_latest and
                 preserved<={row["id"] for row in catalog(token,active)},"GROUPED_PRECREATE_DRIFT_HELD")
-        # Visual review changes only ASSETS. Preserve the active publisher pin,
-        # all existing binding identities/values and exact Worker modules.
-        bindings=[{"name":name,"type":"inherit","version_id":active} for name,_ in shape if name!="ASSETS"]
-        bindings += [{"name":"ASSETS","type":"assets"}]
+        # Replace only the reviewed publisher pin and assets. Trust/opaque/DO
+        # bindings stay inherited; no reader, finance or trading role added.
+        bindings=[{"name":name,"type":"inherit","version_id":active} for name,_ in shape
+                  if name not in ("ASSETS","PI_OBSERVATION_PUBLISHER_APPROVED_SHA")]
+        bindings += [{"name":"ASSETS","type":"assets"},
+                     {"name":"PI_OBSERVATION_PUBLISHER_APPROVED_SHA","type":"secret_text","text":PUBLISHER_R}]
         payload={**config,"main_module":"index.js","modules":modules,"bindings":bindings,
                  "assets":{"jwt":completion,"config":assets}}
         r["version_create_attempted"]=True
+        r["publisher_binding_update_attempted"]=True
         created=m.api("POST",m.MODERN+"/versions?deploy=false",token,m.canonical(payload),status=(200,201))
         vid=created.get("id"); require(m.uid(vid) and vid!=active,"GROUPED_NEW_VERSION_ID_HELD")
         r.update(status="VERSION_CREATED_READBACK_PENDING",candidate_version_sha256=m.digest(vid))
@@ -226,7 +244,8 @@ def main():
         # Explicit production authorization came from the same fixed owner
         # marker. Do not request another intermediate signature/dispatch.
         admission(workspace)
-        r.update(status="STAGED_METADATA_VERIFIED_CONDITIONAL_PROMOTION_ADMITTED",candidate_metadata_verified=True)
+        r.update(status="STAGED_METADATA_VERIFIED_CONDITIONAL_PROMOTION_ADMITTED",candidate_metadata_verified=True,
+                 publisher_binding_shape_verified=True,publisher_binding_secret_readback_claimed=False)
         r["production_deployment_attempted"]=True
         did=p.deployment_post(token,vid)
         r["created_deployment_sha256"]=m.digest(did)
@@ -239,7 +258,8 @@ def main():
         state,observed=p.current_traffic(token,active,vid)
         require(state=="CANDIDATE_100" and observed==did,"GROUPED_FINAL_TRAFFIC_DRIFT_HELD")
         r.update(status="CANDIDATE_100_CANONICAL_DENIAL_VERIFIED_UI_PENDING",
-                 predecessor_rollback_retained=True,canonical_access_denial_verified=True,existing_access_verified_after=True)
+                 predecessor_rollback_retained=True,canonical_access_denial_verified=True,existing_access_verified_after=True,
+                 approved_publisher_activation_after_readback_only=True,approved_account_count_activation_after_readback_only=True)
     except m.Held as exc:
         r["reason"]=str(exc)
     except Exception:
