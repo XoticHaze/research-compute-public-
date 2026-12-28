@@ -1,0 +1,57 @@
+name: MM-IBKR Existing Observation Origin Commitment (fixed native read-only)
+on:
+  workflow_call:
+    secrets:
+      PI_OUTBOX_REPO:
+        required: true
+      PI_OUTBOX_REF:
+        required: true
+      PI_OUTBOX_PREFIX:
+        required: true
+      PI_OUTBOX_OPAQUE_BINDING_ID:
+        required: true
+      PI_BOT_PRIVATE_RECEIPT_HMAC_KEY_HEX:
+        required: true
+      PI_BOT_ROOT_VERIFY_PUBKEY_B64:
+        required: true
+      PI_BOT_ROOT_VERIFY_KEY_ID:
+        required: true
+      PI_BOT_ROOT_SIGNER_SOURCE_SHA256:
+        required: true
+permissions:
+  contents: read
+jobs:
+  exact-origin-commitment:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'XoticHaze/research-compute-public-' && github.actor == 'XoticHaze' && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 34ad39ba04b8b4b45169f83d30c59e8814cff60e
+          path: trusted-origin
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: marker-event
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11.16'
+      - name: Admit exact fixed native marker and reviewed source (no secrets)
+        env:
+          APPROVED_ORIGIN_SOURCE_ANCHOR: 34ad39ba04b8b4b45169f83d30c59e8814cff60e
+        run: python trusted-origin/scripts/mmibkr_pi_operator_origin_fire_guard_v1.py
+      - name: Emit only nonsecret keyed provenance commitment
+        env:
+          PI_OUTBOX_REPO: ${{ secrets.PI_OUTBOX_REPO }}
+          PI_OUTBOX_REF: ${{ secrets.PI_OUTBOX_REF }}
+          PI_OUTBOX_PREFIX: ${{ secrets.PI_OUTBOX_PREFIX }}
+          PI_OUTBOX_OPAQUE_BINDING_ID: ${{ secrets.PI_OUTBOX_OPAQUE_BINDING_ID }}
+          PI_BOT_PRIVATE_RECEIPT_HMAC_KEY_HEX: ${{ secrets.PI_BOT_PRIVATE_RECEIPT_HMAC_KEY_HEX }}
+          PI_BOT_ROOT_VERIFY_PUBKEY_B64: ${{ secrets.PI_BOT_ROOT_VERIFY_PUBKEY_B64 }}
+          PI_BOT_ROOT_VERIFY_KEY_ID: ${{ secrets.PI_BOT_ROOT_VERIFY_KEY_ID }}
+          PI_BOT_ROOT_SIGNER_SOURCE_SHA256: ${{ secrets.PI_BOT_ROOT_SIGNER_SOURCE_SHA256 }}
+        run: python trusted-origin/scripts/mmibkr_pi_operator_origin_commitment_v1.py
