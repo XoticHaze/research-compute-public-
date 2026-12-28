@@ -69,7 +69,12 @@ def oidc():
     require(token.count(".") == 2)
     return token
 
-def select_record():
+# Fixed, reviewed verifier-only continuity pair. Not publisher admission.
+_REVIEW_PREDECESSOR = "139c571aeffa3cbb5b38c7195efd965ebb29b32abfa63687f403375f73d2d41b"
+_REVIEW_SUCCESSOR = "6fb624b330a78d6c1ddc3934622bbe8187971547602d4b37ca90f62a5f4f429c"
+
+
+def select_record(*, root_signer_successor_review=False):
     token = os.environ["PI_OUTBOX_GITHUB_READ_TOKEN"]
     repo = os.environ["PI_OUTBOX_REPO"]
     branch = os.environ["PI_OUTBOX_REF"]
@@ -85,15 +90,28 @@ def select_record():
     commit = github(root + "/git/commits/" + commit_sha, token)
     tree_sha = (commit.get("tree") or {}).get("sha")
     require(isinstance(tree_sha, str) and re.fullmatch(r"[0-9a-f]{40}", tree_sha))
-    tree = github(root + "/git/trees/" + tree_sha + "?recursive=1", token)
-    require(tree.get("truncated") is False)
-    files = [entry for entry in tree.get("tree", [])
+    # The fixed outbox prefix is a directory, not an arbitrary query. Descend
+    # through the exact named entries of the immutable commit, then read just
+    # that directory. Avoid a recursive expansion of unrelated receipt/history
+    # trees; each Git tree is still required complete.
+    for segment in prefix.split("/"):
+        tree = github(root + "/git/trees/" + tree_sha, token)
+        require(tree.get("sha") == tree_sha and tree.get("truncated") is False
+                and isinstance(tree.get("tree"), list))
+        matches = [entry for entry in tree["tree"] if entry.get("path") == segment]
+        require(len(matches) == 1 and matches[0].get("type") == "tree")
+        tree_sha = matches[0].get("sha")
+        require(isinstance(tree_sha, str) and re.fullmatch(r"[0-9a-f]{40}", tree_sha))
+    tree = github(root + "/git/trees/" + tree_sha, token)
+    require(tree.get("sha") == tree_sha and tree.get("truncated") is False
+            and isinstance(tree.get("tree"), list))
+    files = [entry for entry in tree["tree"]
              if entry.get("type") == "blob" and
-             re.fullmatch(re.escape(prefix) + r"/pibotobs-[0-9]{14}-[0-9a-f]{16}\.json",
+             re.fullmatch(r"pibotobs-[0-9]{14}-[0-9a-f]{16}\.json",
                           str(entry.get("path") or ""))]
     require(files)
     entry = max(files, key=lambda x: x["path"])
-    path = entry["path"]
+    path = prefix + "/" + entry["path"]
     blob_sha = entry.get("sha")
     require(isinstance(blob_sha, str) and re.fullmatch(r"[0-9a-f]{40}", blob_sha))
     blob = github(root + "/git/blobs/" + blob_sha, token)
@@ -125,7 +143,7 @@ def select_record():
     require(record["observation_id"] == expected and path == prefix + "/" + expected + ".json")
     # Authenticate the ROOT issuer independently of Git object hashes and OIDC.
     # The exact same immutable Git tree must contain the detached attestation.
-    att_path = prefix + "/" + expected + ".attestation.json"
+    att_path = expected + ".attestation.json"
     att_entries = [item for item in tree.get("tree", []) if item.get("type") == "blob"
                    and item.get("path") == att_path]
     require(len(att_entries) == 1)
@@ -145,6 +163,13 @@ def select_record():
             and att["observed_at"] == record["observed_at"])
     allowed_key_id = os.environ["PI_BOT_ROOT_VERIFY_KEY_ID"]
     allowed_root_sha = os.environ["PI_BOT_ROOT_SIGNER_SOURCE_SHA256"]
+    review_pin_state = None
+    if root_signer_successor_review:
+        require(allowed_key_id == "cc-pi4-root-ed25519-v1")
+        require(allowed_root_sha in (_REVIEW_PREDECESSOR, _REVIEW_SUCCESSOR))
+        review_pin_state = ("PREDECESSOR" if allowed_root_sha == _REVIEW_PREDECESSOR
+                            else "ALREADY_PINNED")
+        allowed_root_sha = _REVIEW_SUCCESSOR
     require(re.fullmatch(r"[A-Za-z0-9_-]{8,100}", allowed_key_id)
             and re.fullmatch(r"[0-9a-f]{64}", allowed_root_sha))
     require(att["key_id"] == allowed_key_id
@@ -163,6 +188,11 @@ def select_record():
         Ed25519PublicKey.from_public_bytes(pubkey).verify(signature, msg)
     except (InvalidSignature, ValueError):
         require(False)
+    if root_signer_successor_review:
+        # Stop at the staged-public-key proof. No HMAC, OIDC, envelope, POST,
+        # source-pin write or production-owner enablement in this branch.
+        require(review_pin_state in ("PREDECESSOR", "ALREADY_PINNED"))
+        return review_pin_state
     # Project no private repo/ref/path into the public ingress envelope.
     opaque_binding = os.environ["PI_OUTBOX_OPAQUE_BINDING_ID"]
     require(re.fullmatch(r"[A-Za-z0-9_-]{24,128}", opaque_binding))
