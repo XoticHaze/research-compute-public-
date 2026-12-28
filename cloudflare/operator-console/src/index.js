@@ -299,10 +299,152 @@ async function verifySnapshotReader(request) {
     ref: claims.ref,
     workflow_ref: claims.workflow_ref,
     workflow_sha: claims.workflow_sha,
+    actor_id: String(claims.actor_id || ''),
+    repository_id: String(claims.repository_id || ''),
+    repository_owner_id: String(claims.repository_owner_id || ''),
+    job_workflow_ref: String(claims.job_workflow_ref || ''),
+    job_workflow_sha: String(claims.job_workflow_sha || ''),
     event_name: claims.event_name,
     run_id: callerRunId,
     run_attempt: String(claims.run_attempt || ''),
   };
+}
+
+const LIVE_READ_SCOPE = 'live_presentation';
+const LIVE_READ_SCHEMA = 'mmibkr.operator_console_live_presentation_read.v1';
+const LIVE_READ_REPO = 'XoticHaze/research-compute-public-';
+const LIVE_READ_CALLER = LIVE_READ_REPO+'/.github/workflows/mmibkr-operator-snapshot-read-bridge-r1.yml@refs/heads/main';
+const LIVE_READ_JOB = LIVE_READ_REPO+'/.github/workflows/mmibkr-operator-live-presentation-read-r1.yml';
+const SHA40 = /^[a-f0-9]{40}$/;
+const FRESH_PANEL_MS = 420000;
+
+function livePresentationReaderAllowed(reader, env) {
+  const pin=String(env.MMIBKR_AGENT_LIVE_READ_REUSABLE_SHA || '');
+  const actor=String(env.MMIBKR_AGENT_LIVE_READ_ACTOR_ID || '');
+  return env.MMIBKR_AGENT_LIVE_READ_ENABLED === '1' && SHA40.test(pin)
+    && /^[0-9]{1,24}$/.test(actor) && reader.actor_id === actor
+    && reader.repository === LIVE_READ_REPO && reader.repository_visibility === 'public'
+    && reader.repository_id === '1358005162' && reader.repository_owner_id === '152584286'
+    && reader.ref === 'refs/heads/main' && reader.workflow_ref === LIVE_READ_CALLER
+    && reader.event_name === 'push'
+    && reader.job_workflow_sha === pin && reader.job_workflow_ref === LIVE_READ_JOB+'@'+pin;
+}
+
+function panelStamp(stamp, now) {
+  const t=typeof stamp==='string' && stamp.length<=48 ? Date.parse(stamp) : NaN;
+  return Number.isFinite(t) && /(?:Z|\+00:00)$/.test(stamp)
+    && t<=now+60000 && now-t<=FRESH_PANEL_MS;
+}
+function accountPublisherProvenanceValid(p, env, now) {
+  return p && Object.keys(p).length===4
+    && p.schema==='mmibkr.pi_account_publisher_provenance.v1'
+    && SHA40.test(String(env.PI_OBSERVATION_PUBLISHER_APPROVED_SHA||''))
+    && p.workflow_sha===env.PI_OBSERVATION_PUBLISHER_APPROVED_SHA
+    && /^[0-9]{4,24}$/.test(String(p.run_id||''))
+    && panelStamp(p.verified_at_utc,now);
+}
+const LIVE_FINANCE_MONEY = ['net_liquidation','cash','buying_power','available_funds',
+  'excess_liquidity','initial_margin','maintenance_margin','equity_with_loan_value',
+  'day_pnl','realized_pnl','unrealized_pnl'];
+const LIVE_POSITION_FIELDS = ['symbol','local_symbol','security_type','quantity','avg_cost',
+  'market_value','unrealized_pnl','currency','ownership'];
+const LIVE_ORDER_FIELDS = ['symbol','local_symbol','security_type','action','quantity',
+  'remaining_quantity','order_type','limit_price','status','ownership','currency'];
+const LIVE_FINANCE_NUMERIC = /^-?(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,8})?$/;
+function safeLiveRow(row,fields) {
+  // Only presentation fields; contract IDs, account/source IDs and arbitrary
+  // strings are not handed to the machine recipient.
+  const out={};
+  for (const field of fields) {
+    const v=row[field];
+    if (v===null) {out[field]=null;continue;}
+    if (field==='ownership') {if(v!=='UNVERIFIED')throw Error('held');}
+    else if (field==='symbol' || field==='local_symbol') {
+      if(typeof v!=='string'||! /^[A-Za-z0-9 ._/-]{1,32}$/.test(v))throw Error('held');
+    } else if (field==='security_type') {
+      if(!['STK','FUT','OPT','FOP','CASH','BOND','CFD','FUND','IND','BAG','WAR','CMDTY','CRYPTO','IOPT'].includes(v))throw Error('held');
+    } else if (field==='currency') {
+      if(typeof v!=='string'||! /^[A-Z]{3}$/.test(v))throw Error('held');
+    } else if(field==='action') {
+      if(!['BUY','SELL','BOT','SLD'].includes(v))throw Error('held');
+    } else if(field==='order_type') {
+      if(!['MKT','LMT','STP','STP LMT','TRAIL','TRAIL LIMIT','MOC','LOC','MIT','LIT','REL','PEG MKT','PEG MID'].includes(v))throw Error('held');
+    } else if(field==='status') {
+      if(!['PendingSubmit','PendingCancel','PreSubmitted','Submitted','ApiPending','ApiCancelled',
+        'Cancelled','Filled','Inactive','Unknown'].includes(v))throw Error('held');
+    } else if (!(typeof v==='string' && LIVE_FINANCE_NUMERIC.test(v))
+               && !Number.isSafeInteger(v))throw Error('held');
+    out[field]=v;
+  }
+  return out;
+}
+function liveFinancialPresentation(view, now) {
+  // The existing internal finance view authenticates HMAC, exact account and
+  // age. This additional projection is intentionally narrower than the human
+  // view: no source cycle ID, contract IDs, MAC/hash, or unbounded free text.
+  if(view?.schema!=='mmibkr.live_operator_account.v1'||view.mode!=='live'
+     ||view.status!=='VERIFIED_FRESH'||view.presentation_only!==true
+     ||view.broker_mutation_authority!==false||view.source?.node_id!=='cc-pi4'
+     ||view.source?.account_scope_verified!==true
+     ||!panelStamp(view.source.observed_at_utc,now))throw Error('held');
+  const section=(value,fields)=>{
+    if(!value||!Array.isArray(value.rows)||value.rows.length>300)throw Error('held');
+    return {status:value.status,count:value.count,rows:value.rows.map(row=>safeLiveRow(row,fields))};
+  };
+  return {schema:view.schema, mode:'live',status:'VERIFIED_FRESH',presentation_only:true,
+    broker_mutation_authority:false,
+    source:{node_id:'cc-pi4',observed_at_utc:view.source.observed_at_utc,
+      account_scope_verified:true,age_seconds:view.source.age_seconds},
+    account:Object.fromEntries(LIVE_FINANCE_MONEY.map(k=>[k,{
+      status:view.account[k].status,value:view.account[k].value,currency:view.account[k].currency}])),
+    positions:section(view.positions,LIVE_POSITION_FIELDS),
+    open_orders:section(view.open_orders,LIVE_ORDER_FIELDS),
+    bot:{ownership_state:'UNVERIFIED',runtimes:[]},
+    risk:{min_remaining_cushion_pct:30,observed_remaining_cushion_pct:null,
+      pending_order_reservations_verified:false,effective_writer_and_fill_commit_verified:false,
+      new_exposure_admitted:false}};
+}
+async function readLivePresentation(env, reader) {
+  const now=Date.now(), stub=stateStub(env);
+  const held=()=>({status:'HELD_UNAVAILABLE_OR_UNVERIFIED',data:null});
+  const panel=async (path,project)=>{
+    try {
+      const res=await stub.fetch(new Request('https://operator-state.internal'+path));
+      if(!res.ok)return held();
+      return {status:'AVAILABLE',data:await project(await res.json())};
+    }catch{return held();}
+  };
+  const [bot,account,finance]=await Promise.all([
+    panel('/pi-bot/latest',async record=>{
+      const v=piBotLiveOperatorView(record,now,env.PI_BOT_OPAQUE_SOURCE_BINDING_ID,
+        env.PI_OBSERVATION_PUBLISHER_APPROVED_SHA);
+      await verifyPiBotRootDigest(record.envelope);
+      const {receipt_sha,root_observation_id,...presentation}=v;
+      return presentation;
+    }),
+    panel('/pi/latest',async record=>{
+      if(record?.schema!=='mmibkr.pi_account_store.v1'
+        ||!accountPublisherProvenanceValid(record.publisher_provenance,env,now)
+        ||!panelStamp(record.stored_at_utc,now))throw Error('held');
+      await verifyPiOutboxSnapshotDigest(record.envelope);
+      const v=piOperatorView(record,now);
+      const {git_receipt_sha,reason,...presentation}=v;
+      return {...presentation,reason:reason===null?null:
+        reason==='EXPECTED_ACCOUNT_NOT_CONFIGURED'?reason:'SOURCE_REPORTED_HELD',
+        public_publisher_oidc_verified:true};
+    }),
+    panel('/pi-finance/latest',view=>{
+      requireFinancePublisherAdmission(env);
+      return liveFinancialPresentation(view,now);
+    }),
+  ]);
+  return json({ok:true,schema:LIVE_READ_SCHEMA,read_scope:LIVE_READ_SCOPE,
+    observed_at_utc:new Date(now).toISOString(), independent_panel_cycles:true,
+    panels:{bot,account,finance},
+    reader:{repository:reader.repository,repository_visibility:reader.repository_visibility,
+      workflow_ref:reader.workflow_ref,run_id:reader.run_id,
+      job_workflow_sha:reader.job_workflow_sha},
+    presentation_projection_only:true,broker_mutation_authority:false,live_execution_allowed:false},200);
 }
 
 async function verifyPiFinancePublisher(request, env) {
@@ -766,9 +908,13 @@ export class OperatorState {
 
     if (request.method === 'POST' && url.pathname === '/pi/store') {
       let envelope;
-      let sourceEnvelope;
+      let sourceEnvelope, provenance;
       try {
-        sourceEnvelope = (await request.json()).envelope;
+        const payload=await request.json();
+        sourceEnvelope = payload.envelope;
+        provenance=payload.publisher_provenance;
+        if(provenance!==undefined && !accountPublisherProvenanceValid(provenance,this.env,Date.now()))
+          throw Error("publisher_provenance_rejected");
         envelope = validatePiObservationEnvelope(sourceEnvelope);
         await verifyPiOutboxSnapshotDigest(sourceEnvelope);
       } catch {
@@ -793,6 +939,7 @@ export class OperatorState {
         const record = {
           schema: 'mmibkr.pi_account_store.v1', write_id: crypto.randomUUID(),
           stored_at_utc: new Date().toISOString(), envelope: sourceEnvelope,
+          ...(provenance===undefined?{}:{publisher_provenance:provenance}),
         };
         await txn.put('pi_replay_ledger', replayLedger);
         await txn.put('pi_account_latest', record);
@@ -1110,7 +1257,10 @@ export default {
       }
       const stored = await stateStub(env).fetch(new Request('https://operator-state.internal/pi/store', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ envelope: incoming, publisher }),
+        body: JSON.stringify({ envelope: incoming, publisher,
+          publisher_provenance:{schema:"mmibkr.pi_account_publisher_provenance.v1",
+            workflow_sha:env.PI_OBSERVATION_PUBLISHER_APPROVED_SHA,
+            run_id:publisher.run_id,verified_at_utc:new Date().toISOString()} }),
       }));
       if (!stored.ok) return stored;
       const receipt = await stored.json();
@@ -1251,6 +1401,13 @@ export default {
         reader = await verifySnapshotReader(request);
       } catch {
         return json({ error: 'unauthorized' }, 401);
+      }
+
+      const scope=request.headers.get('x-mmibkr-read-scope');
+      if(scope!==null && scope!== 'operator_snapshot') {
+        if(scope!==LIVE_READ_SCOPE || !livePresentationReaderAllowed(reader,env))
+          return json({error:'live_presentation_scope_not_admitted'},403);
+        return readLivePresentation(env,reader);
       }
 
       const stored = await stateStub(env).fetch(

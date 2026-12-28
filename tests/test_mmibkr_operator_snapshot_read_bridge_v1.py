@@ -20,6 +20,7 @@ from scripts.mmibkr_operator_snapshot_read_bridge_v1 import (
     PAYLOAD_SCHEMA,
     PROMOTION_ENVELOPE_SCHEMA, PROMOTION_PAYLOAD_SCHEMA,
     READ_ENDPOINTS, read_scope, validate_promotion_census,
+    LIVE_READ_SCHEMA, LIVE_ENVELOPE_SCHEMA, LIVE_PAYLOAD_SCHEMA, validate_live_presentation,
     encrypt_machine_read,
 )
 
@@ -251,6 +252,73 @@ class PromotionCensusReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"identity"):
             validate_promotion_census(m)
 
+
+
+class LivePresentationBridgeTests(unittest.TestCase):
+    def machine(self):
+        from datetime import datetime, timezone
+        now=datetime.now(timezone.utc).isoformat()
+        reader=_machine_read()["reader"]
+        reader.update(run_id="1234",job_workflow_sha="d"*40)
+        account={k:{"status":"UNVERIFIED","value":None,"currency":None} for k in
+            "net_liquidation cash buying_power available_funds excess_liquidity initial_margin maintenance_margin equity_with_loan_value day_pnl realized_pnl unrealized_pnl".split()}
+        account["net_liquidation"]={"status":"OBSERVED","value":"12000.25","currency":"USD"}
+        finance={"schema":"mmibkr.live_operator_account.v1","mode":"live","status":"VERIFIED_FRESH",
+            "presentation_only":True,"broker_mutation_authority":False,
+            "source":{"node_id":"cc-pi4","observed_at_utc":now,"account_scope_verified":True,"age_seconds":1.0},
+            "account":account,"positions":{"status":"OBSERVED","count":1,"rows":[{
+                "symbol":"AMAT","local_symbol":"AMAT","security_type":"STK","quantity":"2",
+                "avg_cost":"100.25","market_value":"201.5","unrealized_pnl":"1","currency":"USD","ownership":"UNVERIFIED"}]},
+            "open_orders":{"status":"OBSERVED","count":0,"rows":[]},"bot":{"ownership_state":"UNVERIFIED","runtimes":[]},
+            "risk":{"min_remaining_cushion_pct":30,"observed_remaining_cushion_pct":None,
+                "pending_order_reservations_verified":False,"effective_writer_and_fill_commit_verified":False,
+                "new_exposure_admitted":False}}
+        return {"ok":True,"schema":LIVE_READ_SCHEMA,"read_scope":"live_presentation","observed_at_utc":now,
+                "independent_panel_cycles":True,"reader":reader,
+                "panels":{"bot":{"status":"HELD_UNAVAILABLE_OR_UNVERIFIED","data":None},
+                          "account":{"status":"HELD_UNAVAILABLE_OR_UNVERIFIED","data":None},
+                          "finance":{"status":"AVAILABLE","data":finance}},
+                "presentation_projection_only":True,"broker_mutation_authority":False,"live_execution_allowed":False}
+    def test_live_scope_encrypted_roundtrip_and_no_plaintext_output(self):
+        private,req=_request();req["read_scope"]="live_presentation"
+        self.assertEqual(READ_ENDPOINTS[read_scope(req)],"/v1/operator-snapshot-read")
+        with tempfile.TemporaryDirectory() as td:
+            env=encrypt_machine_read(self.machine(),req,output_dir=td,observed_run_id="1234",observed_workflow_sha="d"*40)
+            self.assertEqual(env["schema"],LIVE_ENVELOPE_SCHEMA)
+            self.assertFalse(env["plaintext_published"])
+            self.assertNotIn("plaintext_sha256",env)
+            chunks=[]
+            for item in env["chunks"]:
+                raw=(Path(td)/item["local_name"]).read_bytes()
+                self.assertEqual(hashlib.sha256(raw).hexdigest(),item["sha256"])
+                chunks.append(raw.decode())
+            ciphertext=base64.b64decode("".join(chunks),validate=True)
+            aad=json.dumps({"schema":LIVE_ENVELOPE_SCHEMA,"request_id":req["request_id"],
+                            "recipient_key_id":req["recipient_key_id"]},sort_keys=True,separators=(",",":")).encode()
+            shared=private.exchange(x25519.X25519PublicKey.from_public_bytes(base64.b64decode(env["sender_public_b64"])))
+            key=HKDF(algorithm=hashes.SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=INFO).derive(shared)
+            payload=json.loads(ChaCha20Poly1305(key).decrypt(base64.b64decode(env["nonce_b64"]),ciphertext,aad))
+            self.assertEqual(payload["schema"],LIVE_PAYLOAD_SCHEMA)
+            self.assertEqual(payload["panels"]["finance"]["data"]["account"]["net_liquidation"]["value"],"12000.25")
+            self.assertIsNone(payload["panels"]["account"]["data"])
+            self.assertTrue(payload["independent_panel_cycles"])
+            self.assertFalse(payload["broker_mutation_authority"])
+            for file in Path(td).iterdir():
+                self.assertNotIn(b"12000.25",file.read_bytes())
+                self.assertNotIn(b"net_liquidation",file.read_bytes())
+    def test_live_scope_identity_shape_and_held_negative(self):
+        for change in ("wrong_run","wrong_sha","stale","raw_id","authority","held_data","mixed_schema"):
+            machine=self.machine()
+            run="1234";sha="d"*40
+            if change=="wrong_run":run="9999"
+            elif change=="wrong_sha":sha="e"*40
+            elif change=="stale":machine["observed_at_utc"]="2026-01-01T00:00:00Z"
+            elif change=="raw_id":machine["panels"]["finance"]["data"]["source"]["account_id"]="PRIVATE"
+            elif change=="authority":machine["broker_mutation_authority"]=True
+            elif change=="held_data":machine["panels"]["bot"]["data"]={}
+            elif change=="mixed_schema":machine=_machine_read()
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                validate_live_presentation(machine,run_id=run,job_sha=sha)
 
 if __name__ == "__main__":
     unittest.main()

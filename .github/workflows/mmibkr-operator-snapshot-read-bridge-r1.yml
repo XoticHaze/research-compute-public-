@@ -28,6 +28,8 @@ jobs:
   contract:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      read_scope: ${{ steps.scope.outputs.read_scope }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
@@ -42,8 +44,20 @@ jobs:
           python -m py_compile scripts/mmibkr_operator_snapshot_read_bridge_v1.py tests/test_mmibkr_operator_snapshot_read_bridge_v1.py
           python -m unittest -v tests.test_mmibkr_operator_snapshot_read_bridge_v1
 
+      - name: Select only the fixed requested read scope
+        id: scope
+        if: ${{ github.event_name != 'pull_request' }}
+        run: |
+          set -euo pipefail
+          scope="$(python scripts/mmibkr_operator_snapshot_read_bridge_v1.py --request "$REQUEST_PATH" --print-scope)"
+          case "$scope" in
+            operator_snapshot|promotion_census|live_presentation) ;;
+            *) exit 64 ;;
+          esac
+          echo "read_scope=$scope" >> "$GITHUB_OUTPUT"
+
   bridge:
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'pull_request' && (needs.contract.outputs.read_scope == 'operator_snapshot' || needs.contract.outputs.read_scope == 'promotion_census') }}
     needs:
       - contract
     runs-on: ubuntu-24.04
@@ -227,3 +241,15 @@ jobs:
             "$RUNNER_TEMP/mmibkr-operator-machine-read.headers" \
             "$RUNNER_TEMP/mmibkr-operator-encrypted-return"
           echo 'MMIBKR_OPERATOR_BRIDGE_PLAINTEXT_DESTROYED=1'
+
+  # Owner-admitted scope, fixed fire marker and immutable internal job. The
+  # called job checks out only its own reviewed SHA and reads caller JSON as
+  # data. Mutable caller workflow code cannot acquire the live read token.
+  live-presentation:
+    if: ${{ github.event_name == 'push' && needs.contract.outputs.read_scope == 'live_presentation' }}
+    needs:
+      - contract
+    permissions:
+      contents: write
+      id-token: write
+    uses: XoticHaze/research-compute-public-/.github/workflows/mmibkr-operator-live-presentation-read-r1.yml@032fefe4cb3a0e24ef7d6d43676cbe9384b20f20

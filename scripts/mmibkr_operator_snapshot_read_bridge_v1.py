@@ -24,8 +24,12 @@ ENVELOPE_SCHEMA = "mmibkr.operator_snapshot_encrypted_return_x25519.v1"
 PROMOTION_READ_SCHEMA = "mmibkr.promotion_review_machine_read.v1"
 PROMOTION_PAYLOAD_SCHEMA = "mmibkr.promotion_census_encrypted_payload.v1"
 PROMOTION_ENVELOPE_SCHEMA = "mmibkr.promotion_census_encrypted_return_x25519.v1"
+LIVE_READ_SCHEMA = "mmibkr.operator_console_live_presentation_read.v1"
+LIVE_PAYLOAD_SCHEMA = "mmibkr.live_presentation_encrypted_payload.v1"
+LIVE_ENVELOPE_SCHEMA = "mmibkr.live_presentation_encrypted_return_x25519.v1"
 READ_ENDPOINTS = {"operator_snapshot": "/v1/operator-snapshot-read",
-                  "promotion_census": "/v1/promotion-review-read"}
+                  "promotion_census": "/v1/promotion-review-read",
+                  "live_presentation": "/v1/operator-snapshot-read"}
 INFO = b"mmibkr-operator-snapshot-read-bridge-v1"
 CHUNK_CHARS = 8000
 EXPECTED_REPOSITORY = "XoticHaze/research-compute-public-"
@@ -180,6 +184,131 @@ def validate_promotion_census(node: Mapping[str, Any]) -> dict[str, Any]:
             "completed_trade_count": None, "broker_paper_fill_count": None}
 
 
+def validate_live_presentation(node: Mapping[str, Any], *, run_id: str, job_sha: str) -> dict[str, Any]:
+    def exact(value, keys):
+        if type(value) is not dict or set(value) != set(keys.split()):
+            raise RuntimeError("live presentation shape rejected")
+    def stamp(value):
+        if not isinstance(value,str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|\+00:00)",value):
+            raise RuntimeError("live presentation clock rejected")
+        t=datetime.fromisoformat(value.replace("Z","+00:00"))
+        age=(datetime.now(timezone.utc)-t).total_seconds()
+        if not -60 <= age <= 420:
+            raise RuntimeError("live presentation stale")
+    def count(v):
+        if v is not None and (type(v) is not int or not 0<=v<=1_000_000):
+            raise RuntimeError("live presentation count rejected")
+    def false_flags(value, names):
+        if any(value.get(k) is not False for k in names.split()):
+            raise RuntimeError("live presentation authority rejected")
+    def numeric(v):
+        if v is not None and not (type(v) is int and abs(v)<=2**53-1
+                or type(v) is str and re.fullmatch(r"-?(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,8})?",v)):
+            raise RuntimeError("live presentation value rejected")
+    def symbol(v):
+        if v is not None and not (type(v) is str and re.fullmatch(r"[A-Za-z0-9 ._/-]{1,32}",v)):
+            raise RuntimeError("live presentation symbol rejected")
+    exact(node,"ok schema read_scope observed_at_utc independent_panel_cycles panels reader presentation_projection_only broker_mutation_authority live_execution_allowed")
+    if (node["ok"] is not True or node["schema"]!=LIVE_READ_SCHEMA or node["read_scope"]!="live_presentation"
+        or node["presentation_projection_only"] is not True or node["independent_panel_cycles"] is not True):
+        raise RuntimeError("live presentation schema rejected")
+    false_flags(node,"broker_mutation_authority live_execution_allowed")
+    stamp(node["observed_at_utc"])
+    exact(node["reader"],"repository repository_visibility workflow_ref run_id job_workflow_sha")
+    reader=node["reader"]
+    if (reader["repository"]!=EXPECTED_REPOSITORY or reader["repository_visibility"]!="public"
+        or reader["workflow_ref"]!=EXPECTED_WORKFLOW_REF or reader["run_id"]!=run_id
+        or reader["job_workflow_sha"]!=job_sha):
+        raise RuntimeError("live presentation reader identity rejected")
+    exact(node["panels"],"bot account finance")
+    for name,panel in node["panels"].items():
+        exact(panel,"status data")
+        v=panel["data"]
+        if panel["status"]=="HELD_UNAVAILABLE_OR_UNVERIFIED":
+            if v is not None:raise RuntimeError("held panel carried data")
+            continue
+        if panel["status"]!="AVAILABLE" or type(v) is not dict:
+            raise RuntimeError("live presentation panel rejected")
+        if name=="bot":
+            exact(v,"schema node_id source observed_at stored_at_utc public_publisher_oidc_verified status live_switches_enabled bot_running gateway_running gateway_network_namespace_matched global_live_flags selected_live_policies gateway_readonly_api_configuration broker_submission_verified read_only broker_mutation_attempted gateway_mutation_attempted permission_mutation_attempted")
+            if (v["schema"]!="mmibkr.pi_bot_live_operator_view.v1" or v["node_id"]!="cc-pi4"
+                or v["source"]!="authenticated_root_bot_status" or v["public_publisher_oidc_verified"] is not True
+                or v["read_only"] is not True or v["status"] not in ("LIVE_SWITCHES_ENABLED","LIVE_NOT_CONFIRMED")
+                or v["gateway_readonly_api_configuration"] not in ("yes","no","unknown")):
+                raise RuntimeError("live bot presentation rejected")
+            stamp(v["observed_at"]);stamp(v["stored_at_utc"])
+            false_flags(v,"broker_submission_verified broker_mutation_attempted gateway_mutation_attempted permission_mutation_attempted")
+            exact(v["global_live_flags"],"ENABLE_LIVE_TRADING MM_ENABLE_LIVE_TRADING")
+            exact(v["selected_live_policies"],"MNQ AMAT APH")
+            if any(type(k) is not bool for k in [v["live_switches_enabled"],v["bot_running"],v["gateway_running"],
+                 v["gateway_network_namespace_matched"],*v["global_live_flags"].values(),*v["selected_live_policies"].values()]):
+                raise RuntimeError("live bot flags rejected")
+        elif name=="account":
+            exact(v,"schema node_id source observed_at status reason account_matched managed_account_count position_count open_order_count recent_execution_count symbol_position_counts symbol_open_order_counts stored_at_utc broker_mutation_authority strategy_authority live_execution_allowed historical_fills_complete canonical_execution_writer_verified public_publisher_oidc_verified")
+            if (v["schema"]!="mmibkr.pi_account_operator_view.v1" or v["node_id"]!="cc-pi4"
+                or v["source"] not in ("authenticated_typed_pi_result","root_observation_outbox")
+                or v["status"] not in ("blocked","readback_complete","readback_complete_unbound")
+                or v["reason"] not in (None,"EXPECTED_ACCOUNT_NOT_CONFIGURED","SOURCE_REPORTED_HELD")
+                or not (v["account_matched"] is True or v["account_matched"] is None) or v["public_publisher_oidc_verified"] is not True):
+                raise RuntimeError("live account presentation rejected")
+            stamp(v["observed_at"]);stamp(v["stored_at_utc"])
+            false_flags(v,"broker_mutation_authority strategy_authority live_execution_allowed historical_fills_complete canonical_execution_writer_verified")
+            for k in "managed_account_count position_count open_order_count recent_execution_count".split():count(v[k])
+            for k in ("symbol_position_counts","symbol_open_order_counts"):
+                if v[k] is not None:
+                    exact(v[k],"AMAT APH MNQ OTHER")
+                    for n in v[k].values():count(n)
+        else:
+            exact(v,"schema mode status presentation_only broker_mutation_authority source account positions open_orders bot risk")
+            if (v["schema"]!="mmibkr.live_operator_account.v1" or v["mode"]!="live"
+                or v["status"]!="VERIFIED_FRESH" or v["presentation_only"] is not True):
+                raise RuntimeError("live finance presentation rejected")
+            false_flags(v,"broker_mutation_authority")
+            exact(v["source"],"node_id observed_at_utc account_scope_verified age_seconds")
+            if v["source"]["node_id"]!="cc-pi4" or v["source"]["account_scope_verified"] is not True:
+                raise RuntimeError("live finance account scope rejected")
+            stamp(v["source"]["observed_at_utc"])
+            age=v["source"]["age_seconds"]
+            if type(age) not in (int,float) or not 0<=age<=420:raise RuntimeError("finance age rejected")
+            exact(v["account"],"net_liquidation cash buying_power available_funds excess_liquidity initial_margin maintenance_margin equity_with_loan_value day_pnl realized_pnl unrealized_pnl")
+            for amount in v["account"].values():
+                exact(amount,"status value currency")
+                if amount["status"]=="UNVERIFIED":
+                    if amount["value"] is not None or amount["currency"] is not None:raise RuntimeError("unverified money rejected")
+                elif amount["status"]=="OBSERVED":
+                    if type(amount["value"]) is not str or type(amount["currency"]) is not str or not re.fullmatch(r"[A-Z]{3}",amount["currency"]):
+                        raise RuntimeError("observed money rejected")
+                    numeric(amount["value"])
+                else:raise RuntimeError("money status rejected")
+            for k,keys in (("positions","symbol local_symbol security_type quantity avg_cost market_value unrealized_pnl currency ownership"),
+                           ("open_orders","symbol local_symbol security_type action quantity remaining_quantity order_type limit_price status ownership currency")):
+                section=v[k];exact(section,"status count rows")
+                if type(section["rows"]) is not list or len(section["rows"])>300:
+                    raise RuntimeError("live finance rows rejected")
+                if section["status"]=="UNVERIFIED":
+                    if section["count"] is not None or section["rows"]:raise RuntimeError("unknown rows rejected")
+                elif section["status"]!="OBSERVED" or type(section["count"]) is not int or section["count"]!=len(section["rows"]):
+                    raise RuntimeError("rows count rejected")
+                for row in section["rows"]:
+                    exact(row,keys)
+                    if row["ownership"]!="UNVERIFIED":raise RuntimeError("ownership rejected")
+                    for field,value in row.items():
+                        if field=="ownership":continue
+                        if field in ("symbol","local_symbol"):symbol(value)
+                        elif field=="currency":
+                            if value is not None and not (type(value) is str and re.fullmatch(r"[A-Z]{3}",value)):raise RuntimeError("currency rejected")
+                        elif field in ("security_type","action","order_type","status"):
+                            if value is not None and not (type(value) is str and re.fullmatch(r"[A-Za-z0-9 ]{1,24}",value)):raise RuntimeError("row enum rejected")
+                        else:numeric(value)
+            if v["bot"]!={"ownership_state":"UNVERIFIED","runtimes":[]}:
+                raise RuntimeError("bot ownership rejected")
+            risk=v["risk"];exact(risk,"min_remaining_cushion_pct observed_remaining_cushion_pct pending_order_reservations_verified effective_writer_and_fill_commit_verified new_exposure_admitted")
+            if type(risk["min_remaining_cushion_pct"]) is not int or risk["min_remaining_cushion_pct"]!=30 or risk["observed_remaining_cushion_pct"] is not None:
+                raise RuntimeError("risk authority rejected")
+            false_flags(risk,"pending_order_reservations_verified effective_writer_and_fill_commit_verified new_exposure_admitted")
+    return dict(node["panels"])
+
+
 def _aad(*, request_id: str, recipient_key_id: str, schema: str = ENVELOPE_SCHEMA) -> bytes:
     return json.dumps(
         {
@@ -202,8 +331,14 @@ def encrypt_machine_read(
 ) -> dict[str, Any]:
     request_id, recipient_raw, recipient_key_id = validate_request(request)
     scope = read_scope(request)
-    envelope_schema = ENVELOPE_SCHEMA if scope == "operator_snapshot" else PROMOTION_ENVELOPE_SCHEMA
-    if scope == "promotion_census":
+    envelope_schema = {"operator_snapshot":ENVELOPE_SCHEMA,"promotion_census":PROMOTION_ENVELOPE_SCHEMA,
+                       "live_presentation":LIVE_ENVELOPE_SCHEMA}[scope]
+    if scope == "live_presentation":
+        if (not isinstance(observed_run_id,str) or not re.fullmatch(r"[0-9]{4,24}",observed_run_id)
+                or not isinstance(observed_workflow_sha,str) or not re.fullmatch(r"[a-f0-9]{40}",observed_workflow_sha)):
+            raise RuntimeError("live presentation reusable job identity missing")
+        live_panels=validate_live_presentation(machine_read,run_id=observed_run_id,job_sha=observed_workflow_sha)
+    elif scope == "promotion_census":
         if (not isinstance(observed_run_id, str) or not re.fullmatch(r"[0-9]{1,24}", observed_run_id)
                 or not isinstance(observed_workflow_sha, str) or not re.fullmatch(r"[a-f0-9]{40}", observed_workflow_sha)):
             raise RuntimeError("promotion bridge workflow observation identity missing")
@@ -226,7 +361,14 @@ def encrypt_machine_read(
         "broker_mutation_authority": False,
         "live_execution_allowed": False,
     }
-    if scope == "promotion_census":
+    if scope == "live_presentation":
+        payload={"schema":LIVE_PAYLOAD_SCHEMA,"request_id":request_id,"generated_at_utc":_iso_now(),
+                 "read_scope":scope,"observed_at_utc":machine_read["observed_at_utc"],
+                 "independent_panel_cycles":True,"panels":live_panels,
+                 "source":{"endpoint":READ_ENDPOINTS[scope],"bridge_run_id":observed_run_id,
+                           "reusable_workflow_sha":observed_workflow_sha,"reader_workflow_ref":EXPECTED_WORKFLOW_REF},
+                 "presentation_projection_only":True,"broker_mutation_authority":False,"live_execution_allowed":False}
+    elif scope == "promotion_census":
         # Machine promotion projection lacks returned reader/publisher metadata.
         # Bind the trusted bridge invocation, not a claimed remote attestation.
         payload = {"schema": PROMOTION_PAYLOAD_SCHEMA, "request_id": request_id,
@@ -294,6 +436,11 @@ def encrypt_machine_read(
         "broker_mutation_authority": False,
         "live_execution_allowed": False,
     }
+    # Do not publish a plaintext digest of live financial values; AEAD
+    # authenticates the decrypted bytes and the existing ciphertext digest
+    # independently binds the returned chunks. Legacy envelope schemas remain.
+    if scope == "live_presentation":
+        envelope.pop("plaintext_sha256")
     (out / "operator-snapshot-envelope.json").write_text(
         json.dumps(envelope, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
@@ -304,6 +451,7 @@ def encrypt_machine_read(
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--print-endpoint", action="store_true")
+    parser.add_argument("--print-scope", action="store_true")
     parser.add_argument("--machine-read")
     parser.add_argument("--observed-run-id")
     parser.add_argument("--observed-workflow-sha")
@@ -313,6 +461,9 @@ def main() -> int:
 
     request = _load(args.request)
     validate_request(request)
+    if args.print_scope:
+        print(read_scope(request))
+        return 0
     if args.print_endpoint:
         print(READ_ENDPOINTS[read_scope(request)])
         return 0
@@ -327,6 +478,7 @@ def main() -> int:
             {
                 "schema": ("mmibkr.promotion_census_read_bridge_receipt.v1"
                            if envelope["schema"] == PROMOTION_ENVELOPE_SCHEMA
+                           else "mmibkr.live_presentation_read_bridge_receipt.v1" if envelope["schema"] == LIVE_ENVELOPE_SCHEMA
                            else "mmibkr.operator_snapshot_read_bridge_receipt.v1"),
                 "request_id": envelope["request_id"],
                 "recipient_key_id": envelope["recipient_key_id"],
