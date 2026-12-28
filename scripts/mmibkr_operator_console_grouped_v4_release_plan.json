@@ -1,0 +1,41 @@
+{
+  "schema": "mmibkr.operator_console.grouped_v4_release_review.v1",
+  "review_ready": true,
+  "current_production_version_sha256": "9ffa315438a5583e8fdc26ba6a10ceaea849cb76611389f040037a3c2cd2618e",
+  "current_production_deployment_sha256": "3bcb37074110e77ad60eda97f33358ca36192e9deacd18824d519bf33b27f43b",
+  "current_production_asset_manifest_sha256": "09c1ca876d522e951b658b5ceda74d997bcba072e22a1e0f81f6573cdd51b6ec",
+  "private_source_pin_sha256": "f5c9b54c83c2d1955ce3edb73aacfa4197fa6630c1434f2e7fb7da170c22885c",
+  "private_asset_manifest_sha256": "795769e9206da5b69fa74df0b1bd6dad6191617ed4cacfb1611370baae894cb9",
+  "private_asset_count": 13,
+  "private_asset_bytes": 2636313,
+  "publisher_reusable_sha": "9e3c1faff0384a5df5cca410be19183092f17ae9",
+  "publisher_origin_commitment_sha256": "7bbcb6e2b92a9479a463031734b24073587e9944bbcb589606cef1f237d06619",
+  "reader_reusable_sha": "032fefe4cb3a0e24ef7d6d43676cbe9384b20f20",
+  "reader_actor_id": "152584286",
+  "reader_admission_approved": false,
+  "public_module_blobs": {
+    "index.js": "da9c80c59fa39e2729efed489cbc63cab75f257b",
+    "pi_account_observation.js": "219a479cfde8e9f8350c6e059c1e1b4298fda7ec",
+    "pi_bot_live_observation.js": "561932a25de43b3ab5fa6b374b44ce0ce9da8124",
+    "pi_live_financial_private.js": "697e74834651333f419e57052c416a49bf4db96a",
+    "pi_owner_approval.js": "1e209395ac28e39b220762f67c27d8b8826b3fce",
+    "pi_owner_approval_ui.js": "aee901d266b5badb7fe0121728f6b587ac45a3ea",
+    "pi_owner_device_grant.js": "60ee180e513000c1b0f469ca638650135f003bf2",
+    "pi_replay_ledger.js": "64d8287b047b7c1af89148ee9222107ba1c65ea7",
+    "promotion_review_state.js": "3dca9b76a2fdb2fc018a37c95d327c38ef177dc2"
+  },
+  "publisher_enable_authorized": false,
+  "finance_enable_authorized": false,
+  "account_count_enable_authorized": false,
+  "existing_review_receipts": {
+    "stage": 52264324082,
+    "production": 52295128049,
+    "origin_commitment": 52300343149
+  },
+  "private_vault_manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "consumer_signed_pair_verification": "LATEST_FRESH_EXISTING_ENROLLED_KEY_READ_ONLY_NON_GATING_VISUAL",
+  "source_transport": "fleet_authority_oidc_private_archive_stream",
+  "fleet_v4_review_admission_receipt_sha256": "675b5351b6c384d126ab46cd2830677eb74d92b54fd835a94b862bcea2a5463c",
+  "publisher_binding_policy": "INHERIT_EXISTING_ACTIVE_UNCHANGED",
+  "visual_only": true
+}
