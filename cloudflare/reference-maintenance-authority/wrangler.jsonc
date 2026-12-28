@@ -37,6 +37,8 @@
     "PVE7_NOT_BEFORE": "",
     "PVE7_EXPIRES_AT": "",
     "APPROVED_BROKER_SOURCE_SHA": "",
+    "APPROVED_HARNESS_FROM_SHA": "",
+    "APPROVED_HARNESS_TO_SHA": "",
     "BROKER_PUBLIC_ORIGIN": "https://reference-release-broker-v1.shared-compute-neutral-authorization.workers.dev"
   },
   "triggers": {

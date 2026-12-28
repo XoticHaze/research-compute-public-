@@ -51,6 +51,12 @@ const betaWorker='/workers/workers/reference-release-broker-v1';
 const betaVersions='/workers/workers/'+workerId+'/versions?deploy=false';
 const deployedVersion='/workers/workers/'+workerId+'/versions/'+old;
 const origin='https://reference-release-broker-v1.shared-compute-neutral-authorization.workers.dev';
+const oldHarness='1'.repeat(40), newHarness='2'.repeat(40);
+const harnessPrefix='XoticHaze/research-compute-public-/.github/workflows/secure-compute-harness-v1.yml@';
+const harnessConfig=JSON.stringify({name:'reference-release-broker-v1',vars:{
+  ALLOWED_JOB_WORKFLOW_SHA:newHarness,ALLOWED_JOB_WORKFLOW_REF:harnessPrefix+newHarness,
+  MAX_ADMISSION_SECONDS:'300',MAX_INTENT_SECONDS:'259200'}});
+const harnessAlignment={from_sha:oldHarness,to_sha:newHarness,config_sha256:sha(harnessConfig)};
 
 function fake(overrides={}){
   const state={
@@ -89,6 +95,10 @@ function fake(overrides={}){
     if(u.startsWith('https://raw.githubusercontent.com/')){
       state.events.push('candidate_read');
       state.rawReads++;
+      if(u.endsWith('/cloudflare/reference-release-broker/wrangler.jsonc')) {
+        assert.ok(u.includes('/'+candidate+'/'));
+        return new Response(state.badHarnessConfig ? harnessConfig.replace(newHarness,'3'.repeat(40)) : harnessConfig);
+      }
       const name=sourceFiles.find(n=>u.endsWith('/'+n));
       assert.ok(name,'unexpected candidate file');
       assert.ok(u.includes('/'+candidate+'/'),'candidate must be SHA pinned');
@@ -116,18 +126,18 @@ function fake(overrides={}){
       state.events.push('active_binding_read');
       const base=[
         {name:'AUTHORITY_PUBLIC_B64',type:'secret_text'},
-        {name:'GRANT_LEDGER',type:'durable_object_namespace',class_name:state.badLedger?'WrongLedger':'GrantLedger'},
-        {name:'ALLOWED_JOB_WORKFLOW_REF',type:'plain_text'},
-        {name:'ALLOWED_JOB_WORKFLOW_SHA',type:'plain_text'},
-        {name:'MAX_ADMISSION_SECONDS',type:'plain_text'},
-        {name:'MAX_INTENT_SECONDS',type:'plain_text'},
+        {name:'GRANT_LEDGER',type:'durable_object_namespace',class_name:state.badLedger?'WrongLedger':'GrantLedger',namespace_id:'synthetic-ledger'},
+        {name:'ALLOWED_JOB_WORKFLOW_REF',type:'plain_text',text:harnessPrefix+(state.wrongHarness?'3'.repeat(40):oldHarness)},
+        {name:'ALLOWED_JOB_WORKFLOW_SHA',type:'plain_text',text:state.wrongHarness?'3'.repeat(40):oldHarness},
+        {name:'MAX_ADMISSION_SECONDS',type:'plain_text',text:'300'},
+        {name:'MAX_INTENT_SECONDS',type:'plain_text',text:'259200'},
       ];
       if(state.missingLedger) {
         base.splice(base.findIndex(x=>x.name==='GRANT_LEDGER'),1);
       }
       if(state.vaultMode) {
         base.push({name:'BROKER_SIGNER_VAULT',type:'durable_object_namespace',
-          class_name:state.badVault?'OtherVault':'BrokerSignerVault'});
+          class_name:state.badVault?'OtherVault':'BrokerSignerVault',namespace_id:'synthetic-vault'});
         base.push({name:'BROKER_SIGNER_MODE',type:'plain_text',text:'vault-v1'});
         if(state.bothSigners)base.push({name:'BROKER_SIGNING_PRIVATE_JWK',type:'secret_text'});
         if(state.initialApprovalPresent) {
@@ -138,6 +148,19 @@ function fake(overrides={}){
         base.push({name:'BROKER_SIGNING_PRIVATE_JWK',type:'secret_text'});
       }
       return Response.json({success:true,result:{id:old,bindings:base}});
+    }
+    if(u===cf+'/workers/workers/'+workerId+'/versions/'+newer&&method==='GET'){
+      const observed=state.wrongUploadedHarness?oldHarness:newHarness;
+      return Response.json({success:true,result:{id:newer,bindings:[
+        {name:'ALLOWED_JOB_WORKFLOW_REF',type:'plain_text',text:harnessPrefix+observed},
+        {name:'ALLOWED_JOB_WORKFLOW_SHA',type:'plain_text',text:observed},
+        {name:'GRANT_LEDGER',type:'durable_object_namespace',class_name:'GrantLedger',namespace_id:state.wrongUploadedNamespace?'other-ledger':'synthetic-ledger'},
+        {name:'BROKER_SIGNER_VAULT',type:'durable_object_namespace',class_name:'BrokerSignerVault',namespace_id:'synthetic-vault'},
+        {name:'AUTHORITY_PUBLIC_B64',type:'secret_text'},
+        {name:'MAX_ADMISSION_SECONDS',type:'plain_text',text:'300'},
+        {name:'MAX_INTENT_SECONDS',type:'plain_text',text:'259200'},
+        {name:'BROKER_SIGNER_MODE',type:'plain_text',text:'vault-v1'}
+      ]}});
     }
     if(u===cf+betaVersions&&method==='POST'){
       state.events.push('upload');
@@ -158,7 +181,14 @@ function fake(overrides={}){
       assert.deepEqual(metadata.bindings.map(x=>x.name).sort(),expected.sort());
       assert.equal(!!metadata.exports.BrokerSignerVault,!!state.vaultMode);
       assert.ok(!metadata.bindings.some(x=>x.name.startsWith('BROKER_FIRST_SEAL_APPROVAL')));
-      assert.ok(metadata.bindings.every(x=>x.type==='inherit'&&x.version_id===old));
+      if(state.expectAlignment) {
+        assert.deepEqual(metadata.bindings.filter(x=>x.type==='plain_text').sort((a,b)=>a.name.localeCompare(b.name)),[
+          {name:'ALLOWED_JOB_WORKFLOW_REF',type:'plain_text',text:harnessPrefix+newHarness},
+          {name:'ALLOWED_JOB_WORKFLOW_SHA',type:'plain_text',text:newHarness}
+        ]);
+        assert.ok(metadata.bindings.filter(x=>!x.name.startsWith('ALLOWED_JOB_WORKFLOW_'))
+          .every(x=>x.type==='inherit'&&x.version_id===old));
+      } else assert.ok(metadata.bindings.every(x=>x.type==='inherit'&&x.version_id===old));
       assert.equal(metadata.annotations['workers/tag'],candidate);
       assert.equal(metadata.annotations['workers/commit_sha'],undefined);
       assert.deepEqual(metadata.modules.map(x=>x.name),sourceFiles);
@@ -454,6 +484,40 @@ const authInput={
   assert.equal(state.consumes,0);checks++;
 }
 assert.equal(checks,23);
+// Exact source-bound owner policy, real authority signature, and maintainer
+// pre/post-upload predecessor checks; all provider responses are synthetic.
+{
+  const {env,state}=fake({vaultMode:true,expectAlignment:true});
+  env.MAINTENANCE_AUTHORITY={verifyManifest:wrapper=>actualAuthority.verifyManifest(wrapper)};
+  Object.assign(authEnv,{APPROVED_BROKER_SOURCE_SHA:candidate,
+    APPROVED_HARNESS_FROM_SHA:oldHarness,APPROVED_HARNESS_TO_SHA:newHarness});
+  const signed=await actualAuthority.authorize(authInput);
+  const verified=await actualAuthority.verifyManifest(signed);
+  assert.deepEqual(verified.harness_alignment,harnessAlignment);
+  const result=await (await maintainManifest(signed,env)).json();
+  assert.equal(result.harness_sha,newHarness);
+  assert.equal(state.active,newer);
+  assert.equal(state.consumes,1);
+  authEnv.APPROVED_BROKER_SOURCE_SHA='4'.repeat(40);
+  await assert.rejects(()=>actualAuthority.authorize(authInput),/harness_alignment_owner_pin_rejected/);
+  delete authEnv.APPROVED_BROKER_SOURCE_SHA;
+  delete authEnv.APPROVED_HARNESS_FROM_SHA;
+  delete authEnv.APPROVED_HARNESS_TO_SHA;
+}
+for(const [options,alignment,reason,consumes] of [
+  [{vaultMode:true,wrongHarness:true},harnessAlignment,/harness_alignment_live_predecessor_rejected/,0],
+  [{vaultMode:false},harnessAlignment,/harness_alignment_live_predecessor_rejected/,0],
+  [{vaultMode:true,badHarnessConfig:true},harnessAlignment,/harness_config_rejected/,0],
+  [{vaultMode:true},{...harnessAlignment,config_sha256:'a'.repeat(64)},/harness_alignment_config_digest_rejected/,0],
+  [{vaultMode:true,expectAlignment:true,wrongUploadedHarness:true},harnessAlignment,/harness_alignment_uploaded_version_rejected/,1],
+  [{vaultMode:true,expectAlignment:true,wrongUploadedNamespace:true},harnessAlignment,/harness_alignment_uploaded_binding_identity_rejected/,1],
+]) {
+  const {env,state}=fake(options);
+  await assert.rejects(()=>maintainManifest({...baseManifest,harness_alignment:alignment},env),reason);
+  assert.equal(state.consumes,consumes);
+  assert.deepEqual(state.promotions,[]);
+}
+console.log('REFERENCE_HARNESS_ALIGNMENT_SYNTHETIC_CHECKS_PASS=8');
 console.log('REFERENCE_MAINTAINER_ACTUAL_SOURCE_PREFLIGHT_AND_ROLLBACK_PASS='+checks);
 console.log('REFERENCE_MAINTAINER_PUBLIC_CI_SYNTHETIC_ONLY=1');
 
