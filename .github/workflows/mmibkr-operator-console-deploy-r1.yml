@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: Existing deployment, exact V4 off-traffic stage, or separately approved existing-candidate promotion
+        description: Existing deployment, exact V4 off-traffic stage, approved promotion, or public local-render toolchain only
         type: choice
         required: true
         default: deploy
@@ -12,12 +12,13 @@ on:
           - deploy
           - stage_v4_off_traffic
           - promote_v4_existing_candidate
+          - prepare_local_render_dependencies
       candidate_sha256:
         description: Exact reviewed existing candidate digest; promotion scope only
         required: false
         type: string
       release_ack:
-        description: Explicit owner release acknowledgement without exposing private source identity
+        description: Explicit owner acknowledgement of exact chosen scope; toolchain scope is build-only
         required: true
         default: false
         type: boolean
@@ -1544,3 +1545,40 @@ jobs:
           path: ${{ runner.temp }}/mmibkr-operator-console-existing-promotion.json
           retention-days: 7
           if-no-files-found: ignore
+
+  public_local_render_toolchain:
+    # Explicit reviewed branch only; no deployment fire, provider, private
+    # source, id-token, secrets or production Access operations are admitted.
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/operator/v4-public-render-toolchain-20261228' && inputs.scope == 'prepare_local_render_dependencies' && inputs.release_ack == true && inputs.source_sha == '' && inputs.candidate_sha256 == '' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Verify and package public dependency and browser bytes only
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -I -B scripts/mmibkr_v4_public_render_toolchain_v1.py "$RUNNER_TEMP/mmibkr-v4-public-toolchain"
+      - name: Preserve public dependency and browser artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mmibkr-v4-public-render-toolchain-65e7908a
+          path: |
+            ${{ runner.temp }}/mmibkr-v4-public-toolchain/artifact/npm-public-cache.tar.gz
+            ${{ runner.temp }}/mmibkr-v4-public-toolchain/artifact/chrome-headless-shell-linux64.zip
+            ${{ runner.temp }}/mmibkr-v4-public-toolchain/artifact/receipt.json
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
+      - name: Remove isolated public build-toolchain scratch
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/mmibkr-v4-public-toolchain"
