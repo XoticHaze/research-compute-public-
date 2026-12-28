@@ -243,9 +243,36 @@ def public_proof() -> dict:
     return result
 
 
+def prepare_candidate(config: dict, root: Path) -> Path:
+    # Only exact reviewed source blobs are eligible, including the original
+    # ledger and the newly introduced vault export. No other files are copied.
+    root.chmod(0o700)
+    (root / 'src').mkdir(mode=0o700)
+    for rel in EXPECTED_FILES:
+        if rel.startswith('src/'):
+            shutil.copy2(SOURCE / rel, root / rel)
+    config['vars']['BROKER_SIGNER_MODE'] = 'vault-v1'
+    config_file = root / 'wrangler.jsonc'
+    config_file.write_text(json.dumps(config, indent=2) + '\n')
+    return config_file
+
+
+def candidate_dryrun(executable: str | tuple[str, ...], config_file: Path,
+                     active: str) -> None:
+    # Fixed command, bundled output only. Never a versions upload, real
+    # deploy, secret-file write, vault initialization or owner approval.
+    dry = run(cli_args(executable, 'deploy', '--strict', '--dry-run',
+                       '--config', str(config_file)),
+              cwd=config_file.parent, timeout=90)
+    require(bool(dry.strip()), 'WRANGLER_DRYRUN_NO_BUILD')
+    require(deployment_status(executable) == active,
+            'ACTIVE_VERSION_CHANGED_DURING_DRYRUN')
+    print('CC809_DRYRUN=PASS')
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('source', 'inspect', 'deploy', 'verify'))
+    parser.add_argument('operation', choices=('source', 'inspect', 'dry-run', 'deploy', 'verify'))
     parser.add_argument('--expected-active-version')
     parser.add_argument('--authority-public-file', type=Path)
     args = parser.parse_args()
@@ -255,7 +282,7 @@ def main() -> int:
     print('CC809_EXPORTS_LIFECYCLE=REQUIRES_ATOMIC_WRANGLER_DEPLOY', flush=True)
     if args.operation == 'source':
         return 0
-    binary = wrangler(read_only=args.operation in ('inspect', 'verify'))
+    binary = wrangler(read_only=args.operation in ('inspect', 'dry-run', 'verify'))
     if args.operation == 'verify':
         active = deployment_status(binary)
         evidence = public_proof()
@@ -282,27 +309,27 @@ def main() -> int:
         require(deployment_status(binary) == active,
                 'ACTIVE_VERSION_RACED_OR_CHANGED')
         return 0
-    require(isinstance(binary, str), 'DIRECT_WRANGLER_REQUIRED_FOR_DEPLOY')
+    if args.operation == 'deploy':
+        require(isinstance(binary, str), 'DIRECT_WRANGLER_REQUIRED_FOR_DEPLOY')
     require(args.authority_public_file is not None,
             'INDEPENDENT_AUTHORITY_PUBLIC_FILE_REQUIRED')
     public, key_id = authority_public(args.authority_public_file)
     print('CC809_AUTHORITY_PUBLIC_KEY_ID=' + key_id)
+    if args.operation == 'dry-run':
+        with tempfile.TemporaryDirectory(prefix='cc809-neutral-first-seal-dryrun-') as temp:
+            config_file = prepare_candidate(config, Path(temp))
+            candidate_dryrun(binary, config_file, active)
+        print('CC809_CLOUDFLARE_MUTATION=NONE')
+        print('CC809_CREDENTIAL_NEUTRAL_WRITE_DENY=REQUIRES_INDEPENDENT_REVIEW')
+        print('CC809_DRYRUN_RELEASE_ADMISSION=NOT_GRANTED')
+        return 0
     # Attended attestations are NOT cryptographic proof of private key custody
     # or original credential mutation DENY; those require independent owner review.
     approval('GITHUB_CREDENTIALS_NEUTRAL_WRITE_DENIED_AND_PRIVATE_SIGNER_CUSTODY_VERIFIED')
     approval('ONE_TIME_P256_VAULT_ISSUANCE_AND_IMMEDIATE_100_PERCENT_DEPLOY')
     with tempfile.TemporaryDirectory(prefix='cc809-neutral-first-seal-') as temp:
         root = Path(temp)
-        root.chmod(0o700)
-        (root / 'src').mkdir(mode=0o700)
-        for rel in EXPECTED_FILES:
-            if rel.startswith('src/'):
-                shutil.copy2(SOURCE / rel, root / rel)
-        # The candidate bundle includes only the reviewed five source files.
-        # A new or unpinned source path never becomes deployable by os.walk.
-        config['vars']['BROKER_SIGNER_MODE'] = 'vault-v1'
-        config_file = root / 'wrangler.jsonc'
-        config_file.write_text(json.dumps(config, indent=2) + '\n')
+        config_file = prepare_candidate(config, root)
         approval_id = 'cc809-' + secrets.token_hex(16)
         expires = int(time.time()) + 1800
         secret_file = root / 'first-issue-secrets.json'
@@ -311,19 +338,15 @@ def main() -> int:
             json.dump({'AUTHORITY_PUBLIC_B64': public,
                        'BROKER_FIRST_SEAL_APPROVAL_ID': approval_id,
                        'BROKER_FIRST_SEAL_APPROVAL_NOT_AFTER': str(expires)}, f)
-        dry = run([binary, 'deploy', '--strict', '--dry-run',
-                   '--config', str(config_file)], cwd=root, timeout=90)
-        require(bool(dry.strip()), 'WRANGLER_DRYRUN_NO_BUILD')
-        require(deployment_status(binary) == active,
-                'ACTIVE_VERSION_CHANGED_DURING_DRYRUN')
-        print('CC809_DRYRUN=PASS')
+        candidate_dryrun(binary, config_file, active)
         # Real 100% atomic deployment. This lifecycle change CANNOT roll
         # back to the old class set; forward-only recovery if it fails.
         try:
             deployed = subprocess.run(
                 [binary, 'deploy', '--strict', '--secrets-file', str(secret_file),
                  '--config', str(config_file)],
-                cwd=root, timeout=180, check=False, capture_output=True, text=True)
+                cwd=root, timeout=180, check=False, capture_output=True,
+                stdin=subprocess.DEVNULL)
         except (OSError, subprocess.TimeoutExpired):
             raise Held('DEPLOY_RESULT_AMBIGUOUS__READBACK_REQUIRED') from None
         require(deployed.returncode == 0,

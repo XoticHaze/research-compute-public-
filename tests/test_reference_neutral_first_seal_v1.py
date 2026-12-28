@@ -194,6 +194,45 @@ class FirstSealContractTests(unittest.TestCase):
         status.assert_not_called()
         approve.assert_not_called()
 
+    def test_dryrun_fixed_candidate_without_secret_or_approval(self):
+        active = 'd0a7a738-739d-4570-84f5-549c711e58c3'
+        cli = ('npx.cmd', '--no-install', 'wrangler@4.135.0')
+        output = StringIO()
+        def local_bundle(argv, *, cwd, timeout):
+            self.assertEqual(argv, [*cli, 'deploy', '--strict', '--dry-run',
+                                   '--config', str(cwd / 'wrangler.jsonc')])
+            self.assertEqual(timeout, 90)
+            self.assertEqual(set(p.name for p in cwd.iterdir()), {'src', 'wrangler.jsonc'})
+            self.assertEqual(json.loads((cwd / 'wrangler.jsonc').read_text())
+                             ['vars']['BROKER_SIGNER_MODE'], 'vault-v1')
+            self.assertEqual(set(p.name for p in (cwd / 'src').iterdir()),
+                             {'index.js', 'intent.js', 'placement.js', 'ticket.js', 'signer_vault.js'})
+            return 'dry run only'
+        with patch.object(deploy.sys, 'argv', ['helper', 'dry-run',
+                          '--expected-active-version', active, '--authority-public-file', 'public.b64']), \
+             patch.object(deploy, 'wrangler', return_value=cli) as wrangler, \
+             patch.object(deploy, 'preflight', return_value=(active, {})), \
+             patch.object(deploy, 'authority_public', return_value=('public', 'sha256:'+'a'*64)), \
+             patch.object(deploy, 'run', side_effect=local_bundle) as run, \
+             patch.object(deploy, 'deployment_status', return_value=active), \
+             patch.object(deploy, 'approval') as approve, \
+             patch.object(deploy.secrets, 'token_hex') as secret, \
+             patch.object(deploy.subprocess, 'run') as subprocess_run, redirect_stdout(output):
+            self.assertEqual(deploy.main(), 0)
+        wrangler.assert_called_once_with(read_only=True)
+        run.assert_called_once()
+        approve.assert_not_called()
+        secret.assert_not_called()
+        subprocess_run.assert_not_called()
+        self.assertIn('CC809_DRYRUN=PASS', output.getvalue())
+        self.assertIn('CC809_DRYRUN_RELEASE_ADMISSION=NOT_GRANTED', output.getvalue())
+
+    def test_dryrun_refuses_changed_live_version(self):
+        with patch.object(deploy, 'run', return_value='dry run only'), \
+             patch.object(deploy, 'deployment_status', return_value='changed'):
+            with self.assertRaisesRegex(deploy.Held, 'ACTIVE_VERSION_CHANGED_DURING_DRYRUN'):
+                deploy.candidate_dryrun('wrangler', Path('wrangler.jsonc'), 'expected')
+
     def test_public_probe_distinguishes_http_503_from_unavailable(self):
         response = MagicMock()
         response.__enter__.return_value.status = 200
