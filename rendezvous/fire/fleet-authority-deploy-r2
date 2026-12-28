@@ -1,9 +1,13 @@
 {
-  "schema": "fleet_authority.deploy.r2",
-  "requested_at": "2026-10-07T14:34:00-05:00",
-  "purpose": "redeploy current fleet-authority source so reusable exact-SHA Source Vault bootstrap policy matches current source authority",
-  "credential_route": "CLOUDFLARE_DEPLOY_TOKEN_R2",
-  "source_merge_sha": "CURRENT_MAIN",
-  "expected_workflow_blob": "21d664ad82cfe646b5e07674b914c2b1113e3472",
-  "attempt": 5
+  "schema": "fleet_authority.deploy.r2.reviewed_v4_source_policy.v1",
+  "operation": "stage_and_conditionally_promote_exact_fleet_v4_source_policy",
+  "candidate_commit": "3b6bc32a9f5619c338e2d075ef292fe7ab58946b",
+  "candidate_policy_blob": "8674fda38293f8ab33446701d252af35ba57c604",
+  "base_source_commit": "d903e1e70744ccd9611f55a581e017593227a2f4",
+  "request_id": "fleet-v4-policy-reviewed-20261228153434293",
+  "created_at": "2026-12-28T15:34:34.293Z",
+  "expires_at": "2026-12-28T15:43:34.293Z",
+  "stage_authorized": true,
+  "production_promote_authorized": true,
+  "legacy_fallback_authorized": false
 }
