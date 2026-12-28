@@ -1,0 +1,204 @@
+name: MM-IBKR exact grouped V4 release (held review source)
+on:
+  workflow_call:
+    secrets:
+      MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN:
+        required: true
+      CLOUDFLARE_ACCOUNT_ID:
+        required: true
+      CLOUDFLARE_DEPLOY_TOKEN_R2:
+        required: true
+      MMIBKR_ACCESS_ALLOWED_EMAILS:
+        required: true
+      PI_OUTBOX_GITHUB_READ_TOKEN:
+        required: true
+      PI_OUTBOX_REPO:
+        required: true
+      PI_OUTBOX_REF:
+        required: true
+      PI_OUTBOX_PREFIX:
+        required: true
+      PI_OUTBOX_OPAQUE_BINDING_ID:
+        required: true
+      PI_BOT_PRIVATE_RECEIPT_HMAC_KEY_HEX:
+        required: true
+      PI_BOT_ROOT_VERIFY_PUBKEY_B64:
+        required: true
+      PI_BOT_ROOT_VERIFY_KEY_ID:
+        required: true
+      PI_BOT_ROOT_SIGNER_SOURCE_SHA256:
+        required: true
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  exact-reviewed-grouped-release:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'XoticHaze/research-compute-public-' && github.actor == 'XoticHaze' && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      FLEET_AUTHORITY_BASE: https://fleet-authority.slenderiq.workers.dev
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ab593754c430d3e64b7bca2cdb7fad4f9fceb329
+          path: trusted-v4-release
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: marker-event
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: XoticHaze/mm-ibkr-runtime
+          ref: 4bf75f430832ffbfbdba6714644e364bd03c4f2f
+          path: trusted-native-archive-consumer
+          sparse-checkout: scripts/mmibkr_fleet_private_source_consumer_v1.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11.16'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Require exact reviewed one-shot owner marker before private source or provider use
+        env:
+          APPROVED_GROUPED_SOURCE_ANCHOR: ab593754c430d3e64b7bca2cdb7fad4f9fceb329
+        run: python trusted-v4-release/scripts/mmibkr_operator_console_grouped_v4_release_guard_v1.py --admit
+      - name: Require exact private source owner pins and disabled publication roles
+        working-directory: trusted-v4-release
+        env:
+          CANONICAL_PRIVATE_SOURCE_SHA: ${{ secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN }}
+          MMIBKR_OPERATOR_CONSOLE_OWNER_PIN_MATCH: ${{ vars.MMIBKR_OPERATOR_CONSOLE_APPROVED_SOURCE_SHA == secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN && secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN != '' }}
+          MMIBKR_OPERATOR_CONSOLE_RELEASE_PIN_MATCH: ${{ vars.MMIBKR_OPERATOR_CONSOLE_RELEASE_APPROVED_SHA == secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN && secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN != '' }}
+          CC_BRIDGE_OWNER_ENABLED: ${{ vars.MMIBKR_PI_BRIDGE_OWNER_ENABLED }}
+          CC_ACCOUNT_COUNT_OWNER_ENABLED: ${{ vars.MMIBKR_PI_ACCOUNT_COUNT_ORIGIN_ENABLED }}
+          CC_PRIVATE_WEB_RELEASE_REQUESTED: ${{ vars.CC_PRIVATE_WEB_RELEASE_REQUESTED }}
+          CC_PRIVATE_WEB_OPAQUE_CAPSULE_ID: ${{ vars.CC_PRIVATE_WEB_OPAQUE_CAPSULE_ID }}
+          APPROVED_GROUPED_SOURCE_ANCHOR: ab593754c430d3e64b7bca2cdb7fad4f9fceb329
+
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python -m scripts.mmibkr_operator_console_grouped_v4_release_v1 --prebuild
+      - name: Verify latest fresh signed BOT origin without publication or live authority
+        working-directory: trusted-v4-release
+        env:
+          PI_OUTBOX_GITHUB_READ_TOKEN: ${{ secrets.PI_OUTBOX_GITHUB_READ_TOKEN }}
+          PI_OUTBOX_REPO: ${{ secrets.PI_OUTBOX_REPO }}
+          PI_OUTBOX_REF: ${{ secrets.PI_OUTBOX_REF }}
+          PI_OUTBOX_PREFIX: ${{ secrets.PI_OUTBOX_PREFIX }}
+          PI_OUTBOX_OPAQUE_BINDING_ID: ${{ secrets.PI_OUTBOX_OPAQUE_BINDING_ID }}
+          PI_BOT_PRIVATE_RECEIPT_HMAC_KEY_HEX: ${{ secrets.PI_BOT_PRIVATE_RECEIPT_HMAC_KEY_HEX }}
+          PI_BOT_ROOT_VERIFY_PUBKEY_B64: ${{ secrets.PI_BOT_ROOT_VERIFY_PUBKEY_B64 }}
+          PI_BOT_ROOT_VERIFY_KEY_ID: ${{ secrets.PI_BOT_ROOT_VERIFY_KEY_ID }}
+          PI_BOT_ROOT_SIGNER_SOURCE_SHA256: ${{ secrets.PI_BOT_ROOT_SIGNER_SOURCE_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python -m pip install --disable-pip-version-check cryptography==46.0.1
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          APPROVED_ORIGIN_COMMITMENT="7bbcb6e2b92a9479a463031734b24073587e9944bbcb589606cef1f237d06619"
+          from scripts.mmibkr_pi_operator_origin_commitment_v1 import verify_origin
+          from scripts.mmibkr_pi_operator_bridge_v1 import select_record
+          receipt={"schema":"mmibkr.operator_console.grouped_signed_bot_verification.v1",
+                   "run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],
+                   "status":"HELD","producer_enable_attempted":False,"provider_post_attempted":False}
+          try:
+              verify_origin(APPROVED_ORIGIN_COMMITMENT)
+              select_record()
+              receipt["status"]="VERIFIED"
+          except Exception:
+              pass
+          (Path(os.environ["RUNNER_TEMP"])/"mmibkr-grouped-v4-signed-bot-verification.json").write_text(json.dumps(receipt,sort_keys=True)+"\n")
+          print("GROUPED_FRESH_SIGNED_BOT_CONSUMER="+receipt["status"])
+          PY
+      - name: Materialize exact owner-approved private source by existing opaque archive stream
+        working-directory: trusted-v4-release
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          consumer="$GITHUB_WORKSPACE/trusted-native-archive-consumer/scripts/mmibkr_fleet_private_source_consumer_v1.py"
+          test "$(git hash-object "$consumer")" = '161d01aa9902ef8529ac42245e5ab376e72498d8' || { echo 'V4_NATIVE_ARCHIVE_CONSUMER_HELD'; exit 56; }
+          mkdir -p "$RUNNER_TEMP/mmibkr-operator-console-source"
+          if ! python - <<'PY' >"$RUNNER_TEMP/mmibkr-operator-console-source/materialization.stdout" 2>&1
+          import importlib.util,json,os
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])/"mmibkr-operator-console-source"
+          plan=json.loads(Path("scripts/mmibkr_operator_console_grouped_v4_release_plan.json").read_text())
+          proof=json.loads((root.parent/"mmibkr-grouped-v4-admission.json").read_text())
+          consumer=Path(os.environ["GITHUB_WORKSPACE"])/"trusted-native-archive-consumer/scripts/mmibkr_fleet_private_source_consumer_v1.py"
+          spec=importlib.util.spec_from_file_location("trusted_native_archive_consumer",consumer)
+          native=importlib.util.module_from_spec(spec);spec.loader.exec_module(native)
+          expected={"selector_sha256":proof["private_review_selector_sha256"],
+            "source_pin_sha256":plan["private_source_pin_sha256"],
+            "asset_manifest_sha256":plan["private_asset_manifest_sha256"],
+            "asset_count":plan["private_asset_count"],"asset_bytes":plan["private_asset_bytes"]}
+          confirmed={}
+          def attest(base,run,token,payload):
+              result=native._post_attestation(base,run,token,payload)
+              if result.get("v4_review_selector")!=expected:raise RuntimeError("EXACT_PRIVATE_REVIEW_SELECTOR_HELD")
+              confirmed.update(expected)
+              return result
+          result=native.materialize(source_sha=os.environ["REQUEST_SOURCE_SHA"],run_id=os.environ["GITHUB_RUN_ID"],
+            destination=root/"extracted",archive_output=root/"source.tar.gz",output=root/"materialization.json",
+            authority_base="https://fleet-authority.slenderiq.workers.dev",attest_api=attest)
+          if confirmed!=expected:raise RuntimeError("EXACT_PRIVATE_REVIEW_SELECTOR_HELD")
+          result["v4_review_selector"]=confirmed
+          (root/"materialization.json").write_text(json.dumps(result,sort_keys=True)+"\n")
+          PY
+          then echo 'MMIBKR_OPERATOR_CONSOLE_PRIVATE_STREAM_HELD'; exit 56; fi
+          echo 'MMIBKR_OPERATOR_CONSOLE_PRIVATE_STREAM_ATTESTED=PASS'
+      - name: Build the exact reviewed V4 assets in the ephemeral runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/mmibkr-operator-console-source/extracted/mm-ibkr/ui-react"
+          npm ci --ignore-scripts --no-audit --no-fund >"$RUNNER_TEMP/mmibkr-operator-console-source/npm.stdout" 2>&1 || { echo 'V4_STAGE_NPM_CI_HELD'; exit 1; }
+          npm run build >"$RUNNER_TEMP/mmibkr-operator-console-source/build.stdout" 2>&1 || { echo 'V4_STAGE_BUILD_HELD'; exit 1; }
+          test -s dist/index.html
+          echo 'DIRECT_V4_STAGE_PRIVATE_ASSET_BUILD=PASS'
+      - name: Stage then conditionally promote exact reviewed V4 version
+        working-directory: trusted-v4-release
+        env:
+          CANONICAL_PRIVATE_SOURCE_SHA: ${{ secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN }}
+          MMIBKR_OPERATOR_CONSOLE_OWNER_PIN_MATCH: ${{ vars.MMIBKR_OPERATOR_CONSOLE_APPROVED_SOURCE_SHA == secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN && secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN != '' }}
+          MMIBKR_OPERATOR_CONSOLE_RELEASE_PIN_MATCH: ${{ vars.MMIBKR_OPERATOR_CONSOLE_RELEASE_APPROVED_SHA == secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN && secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN != '' }}
+          CC_BRIDGE_OWNER_ENABLED: ${{ vars.MMIBKR_PI_BRIDGE_OWNER_ENABLED }}
+          CC_ACCOUNT_COUNT_OWNER_ENABLED: ${{ vars.MMIBKR_PI_ACCOUNT_COUNT_ORIGIN_ENABLED }}
+          CC_PRIVATE_WEB_RELEASE_REQUESTED: ${{ vars.CC_PRIVATE_WEB_RELEASE_REQUESTED }}
+          CC_PRIVATE_WEB_OPAQUE_CAPSULE_ID: ${{ vars.CC_PRIVATE_WEB_OPAQUE_CAPSULE_ID }}
+          APPROVED_GROUPED_SOURCE_ANCHOR: ab593754c430d3e64b7bca2cdb7fad4f9fceb329
+
+          CC_CF_ORIGINAL_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CC_CF_R2_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_TOKEN_R2 }}
+          CC_CF_EXPECTED_OPERATOR_EMAILS: ${{ secrets.MMIBKR_ACCESS_ALLOWED_EMAILS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python -m scripts.mmibkr_operator_console_grouped_v4_release_v1
+      - name: Preserve only sanitized grouped release receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mmibkr-console-grouped-v4-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mmibkr-operator-console-grouped-v4-release.json
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Destroy all private source and built assets
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/mmibkr-operator-console-source"
+          echo 'GROUPED_V4_PRIVATE_SOURCE_DESTROYED=1'
