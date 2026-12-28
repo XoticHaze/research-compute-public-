@@ -1,19 +1,13 @@
 {
-  "schema": "fleet_authority.deploy.r2.reviewed_v4_source_policy.v1",
-  "operation": "stage_and_conditionally_promote_exact_fleet_v4_source_policy",
+  "schema": "fleet_authority.deploy.r2.reviewed_v4_source_policy_readback.v1",
+  "operation": "readback_exact_fleet_v4_source_policy",
   "candidate_commit": "3b6bc32a9f5619c338e2d075ef292fe7ab58946b",
   "candidate_policy_blob": "8674fda38293f8ab33446701d252af35ba57c604",
   "base_source_commit": "d903e1e70744ccd9611f55a581e017593227a2f4",
-  "request_id": "fleet-v4-policy-verified-stage-20261228154918065",
-  "created_at": "2026-12-28T15:49:18.065Z",
-  "expires_at": "2026-12-28T15:58:18.065Z",
-  "stage_authorized": true,
-  "production_promote_authorized": true,
-  "legacy_fallback_authorized": false,
-  "readback_run_id": 52328140661,
-  "active_version_sha256": "4ba7319e091437077bd6b933ae27ec77a6f2135e7773d846534eee7a099d8fcb",
-  "active_deployment_sha256": "c1b9235a4c7ef3d0b067fdaf4e96efcacc780d9ba2358fac9961c233faf7cd02",
-  "prior_latest_version_sha256": "bac4abcf126ef27136bb291b3efbe40a1502fa35980123e352969766afd4f41a",
-  "binding_shape_sha256": "e33ed33b379043619e93f55c2b5a4fbf7081101767f4dca9ac66d538a4693b7f",
-  "namespace_sha256": "cb71c182db40cae6a3461efb46454a89c67493469aa464996e06a19176711239"
+  "request_id": "fleet-v4-policy-readback-20261228155113842",
+  "created_at": "2026-12-28T15:51:13.842Z",
+  "expires_at": "2026-12-28T16:00:13.842Z",
+  "stage_authorized": false,
+  "production_promote_authorized": false,
+  "legacy_fallback_authorized": false
 }
