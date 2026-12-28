@@ -2,6 +2,16 @@ name: Fleet Authority Deploy R2
 
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Existing legacy deploy or exact reviewed scoped V4 Fleet policy
+        type: choice
+        options: [legacy, scoped_v4_policy_review]
+        default: legacy
+      confirmation:
+        description: Required only for exact scoped V4 review
+        type: string
+        required: false
   push:
     branches: [main]
     paths:
@@ -18,6 +28,7 @@ on:
       - 'scripts/fleet_authority_r2_deploy_receipt_v1.py'
       - 'scripts/fleet_authority_deploy_token_route_v1.py'
       - 'tests/test_fleet_authority_deploy_token_route_v1.py'
+      - 'scripts/fleet_authority_direct_v4_policy_review_v1.py'
       - '.github/workflows/fleet-authority-deploy-r2.yml'
 
 permissions:
@@ -38,13 +49,30 @@ jobs:
           set -euo pipefail
           node --check cloudflare/fleet-authority/src/source_exchange.js
           node --check cloudflare/fleet-authority/src/pi_opaque_ghcr.js
+          python -m py_compile scripts/fleet_authority_direct_v4_policy_review_v1.py
           python -m unittest -v tests.test_fleet_authority_deploy_token_route_v1
           python -m unittest -v tests.test_cloudflare_live_canary_vault_oidc_r1 tests.test_fleet_authority_r2_deploy_receipt_v1 tests.test_pi_opaque_ghcr_fleet_candidate_20261107
           echo 'MMIBKR_CLOUD_CANARY_VAULT_OIDC_EXACT_SOURCE_SCOPE=PASS'
 
-  r2_scope_audit:
-    needs: contract
+  route:
     if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    outputs:
+      scope: ${{ steps.route.outputs.scope }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: route
+        run: python scripts/fleet_authority_direct_v4_policy_review_v1.py --route
+
+  r2_scope_audit:
+    needs: [contract, route]
+    if: ${{ github.event_name != 'pull_request' && needs.route.outputs.scope == 'legacy' }}
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -246,3 +274,56 @@ jobs:
           git commit -m 'deploy: publish Fleet authority R2 receipt' || true
           git pull --rebase origin main
           git push origin HEAD:main
+
+  exact-scoped-v4-policy-review:
+    needs: [contract, route]
+    if: ${{ needs.route.outputs.scope == 'direct' && github.ref == 'refs/heads/main' && github.actor == 'XoticHaze' && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit only the exact reviewed source policy owner marker
+        run: python scripts/fleet_authority_direct_v4_policy_review_v1.py --admit
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: d903e1e70744ccd9611f55a581e017593227a2f4
+          path: fleet-review-base
+          sparse-checkout: |
+            wrangler.jsonc
+            cloudflare/fleet-authority/src
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify immutable base and exact reviewed public policy blob
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/fleet_authority_direct_v4_policy_review_v1.py --prepare
+      - name: Build old and candidate public modules with existing Wrangler dry run
+        shell: bash
+        run: |
+          set -euo pipefail
+          for role in base candidate; do
+            cd "$RUNNER_TEMP/fleet-v4-policy-review/$role"
+            node --check cloudflare/fleet-authority/src/source_exchange.js
+            npx --yes wrangler@4.135.0 deploy --dry-run --config wrangler.jsonc --outdir dist
+          done
+      - name: Exact scoped R2 worker version stage and conditional promotion with rollback custody
+        env:
+          CLOUDFLARE_DEPLOY_TOKEN_R2: ${{ secrets.CLOUDFLARE_DEPLOY_TOKEN_R2 }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: python scripts/fleet_authority_direct_v4_policy_review_v1.py
+      - name: Preserve sanitized reviewed policy receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fleet-reviewed-v4-policy-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fleet-v4-policy-review-receipt.json
+          retention-days: 7
+          if-no-files-found: ignore
