@@ -85,15 +85,28 @@ def select_record():
     commit = github(root + "/git/commits/" + commit_sha, token)
     tree_sha = (commit.get("tree") or {}).get("sha")
     require(isinstance(tree_sha, str) and re.fullmatch(r"[0-9a-f]{40}", tree_sha))
-    tree = github(root + "/git/trees/" + tree_sha + "?recursive=1", token)
-    require(tree.get("truncated") is False)
-    files = [entry for entry in tree.get("tree", [])
+    # The fixed outbox prefix is a directory, not an arbitrary query. Descend
+    # through the exact named entries of the immutable commit, then read just
+    # that directory. Avoid a recursive expansion of unrelated receipt/history
+    # trees; each Git tree is still required complete.
+    for segment in prefix.split("/"):
+        tree = github(root + "/git/trees/" + tree_sha, token)
+        require(tree.get("sha") == tree_sha and tree.get("truncated") is False
+                and isinstance(tree.get("tree"), list))
+        matches = [entry for entry in tree["tree"] if entry.get("path") == segment]
+        require(len(matches) == 1 and matches[0].get("type") == "tree")
+        tree_sha = matches[0].get("sha")
+        require(isinstance(tree_sha, str) and re.fullmatch(r"[0-9a-f]{40}", tree_sha))
+    tree = github(root + "/git/trees/" + tree_sha, token)
+    require(tree.get("sha") == tree_sha and tree.get("truncated") is False
+            and isinstance(tree.get("tree"), list))
+    files = [entry for entry in tree["tree"]
              if entry.get("type") == "blob" and
-             re.fullmatch(re.escape(prefix) + r"/pibotobs-[0-9]{14}-[0-9a-f]{16}\.json",
+             re.fullmatch(r"pibotobs-[0-9]{14}-[0-9a-f]{16}\.json",
                           str(entry.get("path") or ""))]
     require(files)
     entry = max(files, key=lambda x: x["path"])
-    path = entry["path"]
+    path = prefix + "/" + entry["path"]
     blob_sha = entry.get("sha")
     require(isinstance(blob_sha, str) and re.fullmatch(r"[0-9a-f]{40}", blob_sha))
     blob = github(root + "/git/blobs/" + blob_sha, token)
@@ -125,7 +138,7 @@ def select_record():
     require(record["observation_id"] == expected and path == prefix + "/" + expected + ".json")
     # Authenticate the ROOT issuer independently of Git object hashes and OIDC.
     # The exact same immutable Git tree must contain the detached attestation.
-    att_path = prefix + "/" + expected + ".attestation.json"
+    att_path = expected + ".attestation.json"
     att_entries = [item for item in tree.get("tree", []) if item.get("type") == "blob"
                    and item.get("path") == att_path]
     require(len(att_entries) == 1)

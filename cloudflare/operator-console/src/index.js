@@ -1002,6 +1002,13 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
+    // Version URLs can be public and share production Durable Objects.
+    // Admit only the existing Access-locked canonical HTTPS origin before
+    // ANY machine, human, or static-asset route. Do not trust forwarded hosts.
+    if (url.origin !== 'https://mmibkr-operator-console.slenderiq.workers.dev') {
+      return json({ error: 'operator_origin_not_admitted' }, 403);
+    }
+
     if (request.method === 'POST' && url.pathname === '/v1/pi-live-financial') {
       // The owner-approved, Access-service-authenticated direct Pi path.
       // This never reads or writes Git and cannot grant broker authorization.
