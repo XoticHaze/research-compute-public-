@@ -30,8 +30,17 @@ def digest(path, alg):
     return h.hexdigest()
 
 def run(args, *, env, cwd):
-    return subprocess.run(args, env=env, cwd=cwd, check=True, text=True,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+    result = subprocess.run(args, env=env, cwd=cwd, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+    if result.returncode:
+        # Public-only bounded diagnostic; do not echo process environment or raw logs.
+        error = result.stderr.lower()
+        category = ("CONFIG_COLLISION" if "double-loading config" in error else
+                    "INTEGRITY" if "eintegrity" in error or "integrity checksum" in error else
+                    "HTTP_OR_NETWORK" if any(x in error for x in ("e403", "e404", "e429", "econn", "etimedout", "enotfound", "fetch failed", "http error", "curl:")) else
+                    "PERMISSION" if "eacces" in error or "permission denied" in error else "OTHER")
+        raise RuntimeError(f"PUBLIC_TOOLCHAIN_COMMAND_FAILED:{Path(args[0]).name}:{category}:exit={result.returncode}")
+    return result
 
 def main():
     manifest_path = Path(__file__).with_name("mmibkr_v4_public_render_inputs_v1.json")
@@ -59,11 +68,19 @@ def main():
     artifact = base / "artifact"
     artifact.mkdir(mode=0o700)
     # Deliberately no inherited token, npmrc, proxy credential or private path.
+    # npm rejects two config sources pointing to the same file, including /dev/null.
+    user_config = home / "user.npmrc"
+    global_config = home / "global.npmrc"
+    user_config.touch(mode=0o600)
+    global_config.touch(mode=0o600)
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "CI": "true",
-           "NPM_CONFIG_USERCONFIG": "/dev/null", "NPM_CONFIG_GLOBALCONFIG": "/dev/null"}
+           "NPM_CONFIG_USERCONFIG": str(user_config), "NPM_CONFIG_GLOBALCONFIG": str(global_config)}
     npm = shutil.which("npm")
     curl = shutil.which("curl")
     assert npm and curl
+    # Confirm the isolated config and cache directory are accepted before network.
+    run([npm, "cache", "ls", "--cache", str(cache)], env=env, cwd=home)
+    print("PUBLIC_TOOLCHAIN_ISOLATED_NPM_CONFIG_ACCEPTED", flush=True)
     for item in dependencies:
         run([npm, "cache", "add", item["url"], "--cache", str(cache),
              "--registry=https://registry.npmjs.org", "--ignore-scripts",
@@ -72,6 +89,7 @@ def main():
         cached = cache / "_cacache" / "content-v2" / "sha512" / raw[:2] / raw[2:4] / raw[4:]
         assert cached.is_file() and not cached.is_symlink()
         assert digest(cached, "sha512") == raw, "NPM_TARBALL_INTEGRITY_MISMATCH"
+    print("PUBLIC_TOOLCHAIN_ALL_NPM_TARBALLS_VERIFIED", flush=True)
     run([npm, "cache", "verify", "--cache", str(cache)], env=env, cwd=home)
     # Confirm npm's verification retained all requested immutable contents.
     for item in dependencies:
@@ -119,6 +137,7 @@ def main():
     version = run([str(binary), "--version"], env=env, cwd=home).stdout.strip()
     assert BROWSER_VERSION in version
 
+    print("PUBLIC_TOOLCHAIN_BROWSER_VERSION_VERIFIED", flush=True)
     receipt = {
         "schema": "mmibkr.v4.public_render_toolchain_receipt.v1",
         "lock_sha256": LOCK_SHA256, "lock_blob_sha1": LOCK_BLOB,
