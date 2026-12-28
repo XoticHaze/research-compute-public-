@@ -141,15 +141,24 @@ class CloudflareReleasePreflight(unittest.TestCase):
             sha = blob_sha(raw)
             replies[repo_path + "/git/blobs/" + sha] = {
                 "encoding": "base64", "content": base64.b64encode(raw).decode("ascii")}
-            entries[:] = [x for x in entries if x["path"] != path]
-            entries.append({"type": "blob", "path": path, "sha": sha})
+            name = path.removeprefix(prefix + "/")
+            self.assertNotIn("/", name)
+            entries[:] = [x for x in entries if x["path"] != name]
+            entries.append({"type": "blob", "path": name, "sha": sha})
         install_blob(prefix + "/" + ident + ".json", record)
         att_path = prefix + "/" + ident + ".attestation.json"
         install_blob(att_path, {**unsigned, "signature_b64": base64.b64encode(signature).decode("ascii")})
         replies[repo_path + "/git/ref/heads/fixture"] = {"object": {"sha": commit_sha}}
         replies[repo_path + "/git/commits/" + commit_sha] = {"tree": {"sha": tree_sha}}
-        replies[repo_path + "/git/trees/" + tree_sha + "?recursive=1"] = {
-            "truncated": False, "tree": entries}
+        fixture_tree_sha, observation_tree_sha = "f" * 40, "b" * 40
+        replies[repo_path + "/git/trees/" + tree_sha] = {
+            "sha": tree_sha, "truncated": False,
+            "tree": [{"type": "tree", "path": "fixture", "sha": fixture_tree_sha}]}
+        replies[repo_path + "/git/trees/" + fixture_tree_sha] = {
+            "sha": fixture_tree_sha, "truncated": False,
+            "tree": [{"type": "tree", "path": "bot-observations", "sha": observation_tree_sha}]}
+        replies[repo_path + "/git/trees/" + observation_tree_sha] = {
+            "sha": observation_tree_sha, "truncated": False, "tree": entries}
         env = {"PI_OUTBOX_GITHUB_READ_TOKEN": "fixture-token", "PI_OUTBOX_REPO": "fixture/private",
                "PI_OUTBOX_REF": "fixture", "PI_OUTBOX_PREFIX": prefix,
                "PI_OUTBOX_OPAQUE_BINDING_ID": binding, "PI_BOT_PRIVATE_RECEIPT_HMAC_KEY_HEX": "a" * 64,

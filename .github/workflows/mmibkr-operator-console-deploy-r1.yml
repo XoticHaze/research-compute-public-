@@ -4,13 +4,18 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: Existing deployment or exact V4 version stage only (candidate routes and BOT bindings; no traffic)
+        description: Existing deployment, exact V4 off-traffic stage, or separately approved existing-candidate promotion
         type: choice
         required: true
         default: deploy
         options:
           - deploy
           - stage_v4_off_traffic
+          - promote_v4_existing_candidate
+      candidate_sha256:
+        description: Exact reviewed existing candidate digest; promotion scope only
+        required: false
+        type: string
       release_ack:
         description: Explicit owner release acknowledgement without exposing private source identity
         required: true
@@ -61,7 +66,7 @@ env:
 
 jobs:
   contract:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope != 'stage_v4_off_traffic' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope == 'deploy' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1500,3 +1505,42 @@ jobs:
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/mmibkr-operator-console-source"
           echo 'DIRECT_V4_STAGE_PRIVATE_SOURCE_DESTROYED=1'
+
+  promote-existing-v4-version:
+    # Explicit owner production acknowledgement; neither the old deploy nor
+    # the source-vault asset/version stage is eligible under this scope.
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.scope == 'promote_v4_existing_candidate' && inputs.release_ack == true && inputs.candidate_sha256 == '9ffa315438a5583e8fdc26ba6a10ceaea849cb76611389f040037a3c2cd2618e' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11.16'
+      - name: Reconcile and promote exact prior V4 candidate without rebuilding
+        env:
+          CANONICAL_PRIVATE_SOURCE_SHA: ${{ secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN }}
+          MMIBKR_OPERATOR_CONSOLE_OWNER_PIN_MATCH: ${{ vars.MMIBKR_OPERATOR_CONSOLE_APPROVED_SOURCE_SHA == secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN && secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN != '' }}
+          MMIBKR_OPERATOR_CONSOLE_RELEASE_PIN_MATCH: ${{ vars.MMIBKR_OPERATOR_CONSOLE_RELEASE_APPROVED_SHA == secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN && secrets.MMIBKR_OPERATOR_CONSOLE_SOURCE_PIN != '' }}
+          CC_PRIVATE_WEB_RELEASE_REQUESTED: ${{ vars.CC_PRIVATE_WEB_RELEASE_REQUESTED }}
+          CC_PRIVATE_WEB_OPAQUE_CAPSULE_ID: ${{ vars.CC_PRIVATE_WEB_OPAQUE_CAPSULE_ID }}
+          CC_CF_ORIGINAL_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CC_CF_R2_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_TOKEN_R2 }}
+          CC_CF_EXPECTED_OPERATOR_EMAILS: ${{ secrets.MMIBKR_ACCESS_ALLOWED_EMAILS }}
+          CC_BRIDGE_OWNER_ENABLED: ${{ vars.MMIBKR_PI_BRIDGE_OWNER_ENABLED }}
+          MMIBKR_PI_BOT_PUBLISHER_APPROVED_SHA: ${{ vars.MMIBKR_PI_BOT_PUBLISHER_APPROVED_SHA }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python -m scripts.mmibkr_operator_console_direct_promote_v1
+      - name: Preserve sanitized exact existing-version promotion receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mmibkr-console-existing-promotion-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mmibkr-operator-console-existing-promotion.json
+          retention-days: 7
+          if-no-files-found: ignore
