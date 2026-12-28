@@ -24,6 +24,8 @@ MODULES={"index.js":"bfe9b6a24da2f4119e43960bd44c37d9fcf0d495",
 CONFIG_BLOB="4deec174335b15a302442cbe2e50a5829efe6894"
 SRC="cloudflare/fleet-authority/src"
 SCHEMA="fleet_authority.deploy.r2.reviewed_v4_source_policy.v1"
+READBACK_SCHEMA="fleet_authority.deploy.r2.reviewed_v4_source_policy_readback.v1"
+READBACK_OPERATION="readback_exact_fleet_v4_source_policy"
 OPERATION="stage_and_conditionally_promote_exact_fleet_v4_source_policy"
 CONFIRM="APPROVE_EXACT_FLEET_V4_POLICY_8674FDA3"
 UUID=re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -43,11 +45,15 @@ def owner():
     return (os.environ.get("GITHUB_REPOSITORY")==REPO and os.environ.get("GITHUB_REPOSITORY_ID")=="1358005162" and
         os.environ.get("GITHUB_REF")=="refs/heads/main" and os.environ.get("GITHUB_ACTOR")=="XoticHaze" and
         os.environ.get("GITHUB_TRIGGERING_ACTOR")=="XoticHaze" and os.environ.get("GITHUB_RUN_ATTEMPT")=="1")
-def reviewed_marker(doc,now):
+def reviewed_marker(doc,now,scope="direct"):
+    require(scope in ("direct","readback"),"EXACT_REVIEW_SCOPE_HELD")
+    wanted_schema=SCHEMA if scope=="direct" else READBACK_SCHEMA
+    wanted_operation=OPERATION if scope=="direct" else READBACK_OPERATION
+    permit_write=scope=="direct"
     required={"schema","operation","candidate_commit","candidate_policy_blob","base_source_commit","request_id","created_at","expires_at","stage_authorized","production_promote_authorized","legacy_fallback_authorized"}
-    require(type(doc) is dict and set(doc)==required and doc["schema"]==SCHEMA and doc["operation"]==OPERATION and
+    require(type(doc) is dict and set(doc)==required and doc["schema"]==wanted_schema and doc["operation"]==wanted_operation and
         doc["candidate_commit"]==CANDIDATE and doc["candidate_policy_blob"]==POLICY and doc["base_source_commit"]==BASE and
-        doc["stage_authorized"] is True and doc["production_promote_authorized"] is True and
+        doc["stage_authorized"] is permit_write and doc["production_promote_authorized"] is permit_write and
         doc["legacy_fallback_authorized"] is False and type(doc["request_id"]) is str and
         re.fullmatch(r"[A-Za-z0-9._-]{12,128}",doc["request_id"]),"EXACT_REVIEW_MARKER_HELD")
     a=dt.datetime.fromisoformat(doc["created_at"].replace("Z","+00:00"));z=dt.datetime.fromisoformat(doc["expires_at"].replace("Z","+00:00"))
@@ -55,7 +61,8 @@ def reviewed_marker(doc,now):
         (now-a).total_seconds()>=-60 and now<=z,"EXACT_REVIEW_MARKER_FRESHNESS_HELD")
 def classify(paths,marker=None):
     if FIRE in paths:
-        if type(marker) is dict and marker.get("schema")==SCHEMA:return "direct" if paths=={FIRE} else "held"
+        if type(marker) is dict and marker.get("schema") in (SCHEMA,READBACK_SCHEMA):
+            return ("direct" if marker["schema"]==SCHEMA else "readback") if paths=={FIRE} else "held"
         # Historical typed marker preserved; unknown/malformed marker cannot
         # accidentally enter legacy deploy.
         return "legacy" if type(marker) is dict and marker.get("schema")=="fleet_authority.deploy.r2" else "held"
@@ -78,16 +85,16 @@ def route():
         try:marker=json.loads(git(root,"show","HEAD:"+FIRE))
         except Exception:return "held"
     scope=classify(paths,marker)
-    if scope=="direct":
+    if scope in ("direct","readback"):
         require(owner() and ev.get("forced") is False and ev.get("created") is False and ev.get("deleted") is False and
             (ev.get("sender") or {}).get("login")=="XoticHaze" and (ev.get("repository") or {}).get("id")==1358005162 and
             type(ev.get("commits")) is list and len(ev["commits"])==1 and ev["commits"][0].get("id")==head and
             git(root,"rev-list","--parents","-n","1",head)==head+" "+before and
             git(root,"diff-tree","--no-commit-id","--name-status","-r",head) in ("A\t"+FIRE,"M\t"+FIRE),"EXACT_REVIEW_OWNER_MARKER_HELD")
-        reviewed_marker(marker,dt.datetime.now(dt.timezone.utc))
+        reviewed_marker(marker,dt.datetime.now(dt.timezone.utc),scope)
     return scope
 def admission():
-    require(route()=="direct","EXACT_REVIEW_ADMISSION_HELD")
+    scope=route();require(scope in ("direct","readback"),"EXACT_REVIEW_ADMISSION_HELD");return scope
     # Before privileged provider use recheck exact current local reviewed
     # admission proof, but do not demand marker still <10min after build.
 def proof():
@@ -95,9 +102,9 @@ def proof():
     p=json.loads(path.read_text())
     require(p.get("schema")=="fleet_authority.reviewed_policy.admission.v1" and p.get("head")==os.environ["GITHUB_SHA"] and
         p.get("run_id")==os.environ["GITHUB_RUN_ID"] and p.get("run_attempt")=="1" and
-        p.get("candidate_policy_blob")==POLICY and owner(),"EXACT_REVIEW_RUN_PROOF_HELD")
+        p.get("candidate_policy_blob")==POLICY and p.get("scope") in ("direct","readback") and owner(),"EXACT_REVIEW_RUN_PROOF_HELD")
     age=(dt.datetime.now(dt.timezone.utc)-dt.datetime.fromisoformat(p["admitted_at"])).total_seconds()
-    require(0<=age<=25*60,"EXACT_REVIEW_RUN_WINDOW_HELD")
+    require(0<=age<=25*60,"EXACT_REVIEW_RUN_WINDOW_HELD");return p["scope"]
 def prepare():
     proof();base=Path(os.environ["GITHUB_WORKSPACE"])/"fleet-review-base"
     require(git(base,"rev-parse","HEAD")==BASE,"EXACT_PUBLIC_BASE_HELD")
@@ -123,6 +130,7 @@ def api(method,path,token,body=None,status=(200,)):
     read=path in (LEGACY+"/deployments?per_page=1",LEGACY+"/versions?deployable=true",LEGACY+"/subdomain",LEGACY+"/settings",MODERN+"/versions/latest") or re.fullmatch(re.escape(LEGACY)+"/versions/"+UUID.pattern,path) or re.fullmatch(re.escape(MODERN)+"/versions/"+UUID.pattern+"\\?include=modules",path)
     write=path in (MODERN+"/versions?deploy=false",LEGACY+"/deployments")
     require((method=="GET" and body is None and read) or (method=="POST" and body is not None and write),"FLEET_FIXED_API_SCOPE_HELD")
+    if method=="POST":require(proof()=="direct","FLEET_READBACK_WRITE_DENIED")
     req=Request(ROOT+path,method=method,data=None if body is None else canonical(body),headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","Accept":"application/json","User-Agent":"fleet-authority-direct-v4-policy-review-v1"})
     try:
         with build_opener(NoRedirect()).open(req,timeout=45) as response:code,raw=response.status,response.read(MAX_REPLY+1)
@@ -179,6 +187,48 @@ def health():
     req=Request("https://fleet-authority.slenderiq.workers.dev/healthz",headers={"Accept":"application/json","User-Agent":"fleet-v4-policy-review"},method="GET")
     with build_opener(NoRedirect()).open(req,timeout=15) as r:doc=json.load(r)
     require(type(doc) is dict and doc.get("ok") is True and doc.get("service")=="mmibkr-fleet-authority","FLEET_HEALTH_HELD")
+def readback(token,r):
+    # Deliberately do not coalesce the active-in-catalog and latest-equals-active
+    # observations. A real off-traffic latest version is evidence, not a veto.
+    a=active(token);ids=catalog(token);latest_id=api("GET",MODERN+"/versions/latest",token).get("id")
+    require(uid(latest_id),"FLEET_LATEST_ID_HELD")
+    r.update(read_only=True,active_version_sha256=digest(a[1]),active_deployment_sha256=digest(a[0]),
+        deployable_catalogue_count=len(ids),active_in_catalogue=a[1] in ids,
+        latest_version_sha256=digest(latest_id),latest_equals_active=latest_id==a[1],
+        latest_in_catalogue=latest_id in ids,active_exact_base_verified=False,
+        active_binding_identity_verified=False,latest_offtraffic_metadata_verified=False,
+        latest_matches_reviewed_candidate=False,existing_offtraffic_preserved=True)
+    v=api("GET",MODERN+"/versions/"+a[1]+"?include=modules",token);lv=api("GET",LEGACY+"/versions/"+a[1],token)
+    require(v.get("id")==lv.get("id")==a[1] and type(lv.get("resources")) is dict,"FLEET_ACTIVE_METADATA_HELD")
+    shape=binding_identity(v.get("bindings"));require(binding_identity(lv["resources"].get("bindings"))==shape,"FLEET_ACTIVE_BINDINGS_HELD")
+    cfg=config(v);runtime=lv["resources"].get("script_runtime");require(type(runtime) is dict,"FLEET_ACTIVE_RUNTIME_HELD")
+    r.update(active_binding_identity_verified=True,namespace_sha256=digest(shape[1]),binding_shape_sha256=digest(shape[0]))
+    newest=newest_legacy=None
+    if latest_id==a[1]:
+        r["latest_classification"]="ACTIVE_IS_LATEST"
+    else:
+        # Latest is not receiving traffic because active() proved exactly one
+        # 100% deployment. Read its own version metadata independently.
+        newest=api("GET",MODERN+"/versions/"+latest_id+"?include=modules",token)
+        newest_legacy=api("GET",LEGACY+"/versions/"+latest_id,token)
+        require(newest.get("id")==newest_legacy.get("id")==latest_id,"FLEET_OFFTRAFFIC_VERSION_ID_HELD")
+        r.update(latest_offtraffic_metadata_verified=True,
+            latest_classification="OFFTRAFFIC_LATEST_DEPLOYABLE" if latest_id in ids else "OFFTRAFFIC_LATEST_NOT_DEPLOYABLE")
+    base=Path(os.environ["RUNNER_TEMP"])/"fleet-v4-policy-review/base";candidate=base.parent/"candidate"
+    _,candidate_modules=exact_candidate_modules(module_bytes(v),base,candidate);r["active_exact_base_verified"]=True
+    if newest is not None:
+        try:
+            r["latest_matches_reviewed_candidate"]=(module_bytes(newest)==candidate_modules and
+                binding_identity(newest.get("bindings"))==shape and
+                binding_identity(newest_legacy["resources"].get("bindings"))==shape and
+                config(newest)==cfg and newest_legacy["resources"].get("script_runtime")==runtime)
+        except Exception:r["latest_matches_reviewed_candidate"]=False
+    health();r["health_verified"]=True
+    require(active(token)==a and api("GET",MODERN+"/versions/latest",token).get("id")==latest_id and
+        catalog(token)==ids,"FLEET_READBACK_PROVIDER_DRIFT_HELD")
+    require(a[1] in ids,"FLEET_ACTIVE_NOT_DEPLOYABLE_HELD")
+    r.update(status="READ_ONLY_EXACT_METADATA_VERIFIED",predecessor_rollback_retained=True)
+
 def main():
     r={"schema":"fleet_authority.reviewed_v4_policy.receipt.v1","status":"HELD","policy_blob":POLICY,
        "provider_scope":"SCOPED_R2_ONLY","legacy_fallback_attempted":False,"version_create_attempted":False,
@@ -186,8 +236,11 @@ def main():
        "source_locator_emitted":False,"publisher_or_trade_authority_changed":False}
     a=did=vid=token=None
     try:
-        proof();token=os.environ.get("CLOUDFLARE_DEPLOY_TOKEN_R2","")
+        scope=proof();token=os.environ.get("CLOUDFLARE_DEPLOY_TOKEN_R2","")
         require(os.environ.get("CLOUDFLARE_ACCOUNT_ID")==ACCOUNT and bool(token) and not os.environ.get("CLOUDFLARE_API_TOKEN") and not os.environ.get("CLOUDFLARE_LEGACY_WORKERS_TOKEN"),"FLEET_SCOPED_R2_HELD")
+        if scope=="readback":
+            readback(token,r)
+            return
         a=active(token);require(a[1] in catalog(token) and api("GET",MODERN+"/versions/latest",token).get("id")==a[1],"FLEET_LATEST_OR_ROLLBACK_HELD")
         latest=api("GET",MODERN+"/versions/"+a[1]+"?include=modules",token)
         legacy=api("GET",LEGACY+"/versions/"+a[1],token)
@@ -229,7 +282,7 @@ if __name__=="__main__":
             scope=route();Path(os.environ["GITHUB_OUTPUT"]).open("a").write("scope="+scope+"\n")
             print("FLEET_DEPLOY_SCOPE="+scope)
         elif sys.argv==[sys.argv[0],"--admit"]:
-            admission();node={"schema":"fleet_authority.reviewed_policy.admission.v1","head":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":"1","candidate_policy_blob":POLICY,"admitted_at":dt.datetime.now(dt.timezone.utc).isoformat()}
+            scope=admission();node={"scope":scope,"schema":"fleet_authority.reviewed_policy.admission.v1","head":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":"1","candidate_policy_blob":POLICY,"admitted_at":dt.datetime.now(dt.timezone.utc).isoformat()}
             (Path(os.environ["RUNNER_TEMP"])/"fleet-v4-policy-admission.json").write_text(json.dumps(node,sort_keys=True)+"\n")
         elif sys.argv==[sys.argv[0],"--prepare"]:prepare()
         elif len(sys.argv)==1:main()
