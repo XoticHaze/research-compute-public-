@@ -1,0 +1,161 @@
+name: MM-IBKR Operator Live Presentation Read (fixed reusable review job)
+
+# Only the incumbent snapshot bridge calls this immutable source-pinned job.
+# No caller inputs, secrets, arbitrary endpoints, or mutable caller code.
+on:
+  workflow_call:
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  live-presentation:
+    if: ${{ github.repository == 'XoticHaze/research-compute-public-' && github.repository_id == '1358005162' && github.actor_id == '152584286' && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TRUSTED_JOB_SHA: ${{ job.workflow_sha }}
+      REQUEST_PATH: rendezvous/fire/mmibkr-operator-snapshot-read-bridge-r1.json
+      EXCHANGE_REF: rendezvous-exchange
+      OPERATOR_CONSOLE_URL: https://mmibkr-operator-console.slenderiq.workers.dev
+    steps:
+      - name: Checkout only the reviewed reusable job source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: XoticHaze/research-compute-public-
+          ref: ${{ job.workflow_sha }}
+          path: reviewed
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11.16'
+
+      - name: Validate immutable helper and fixed caller data
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$TRUSTED_JOB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(git -C reviewed rev-parse HEAD)" == "$TRUSTED_JOB_SHA" ]]
+          python -m pip install --disable-pip-version-check cryptography==46.0.1
+          root="$RUNNER_TEMP/mmibkr-live-presentation"
+          install -d -m 700 "$root"
+          # Caller fire marker only; never check out or execute caller source.
+          gh api "/repos/XoticHaze/research-compute-public-/contents/$REQUEST_PATH?ref=$GITHUB_SHA" --jq '.content' | base64 --decode > "$root/request.json"
+          chmod 600 "$root/request.json"
+          [[ "$(python reviewed/scripts/mmibkr_operator_snapshot_read_bridge_v1.py --request "$root/request.json" --print-scope)" == live_presentation ]]
+          [[ "$(python reviewed/scripts/mmibkr_operator_snapshot_read_bridge_v1.py --request "$root/request.json" --print-endpoint)" == /v1/operator-snapshot-read ]]
+
+      - name: Read fixed live presentation and immediately encrypt to recipient
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/mmibkr-live-presentation"
+          trap 'rm -f "$root/private.json"' EXIT
+          oidc_url="$ACTIONS_ID_TOKEN_REQUEST_URL"
+          if [[ "$oidc_url" == *"?"* ]]; then
+            oidc_url="${oidc_url}&audience=mmibkr-operator-console"
+          else
+            oidc_url="${oidc_url}?audience=mmibkr-operator-console"
+          fi
+          token="$(curl --fail --silent --show-error --max-time 15 \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            -H 'Accept: application/json' "$oidc_url" | python -c 'import json,sys; print(json.load(sys.stdin)["value"])')"
+          # Local claim sanity check is diagnostic only; Worker independently
+          # verifies RS256 and exact approved principal. No token/claim values logged.
+          TOKEN="$token" python - <<'PY'
+          import base64,json,os
+          token=os.environ["TOKEN"].split(".")
+          if len(token)!=3:raise SystemExit("live reusable OIDC identity held")
+          raw=token[1].encode(); c=json.loads(base64.urlsafe_b64decode(raw+b"="*((-len(raw))%4)))
+          repo="XoticHaze/research-compute-public-"
+          pin=os.environ["TRUSTED_JOB_SHA"]
+          check={"repository":repo,"repository_id":"1358005162","repository_owner_id":"152584286",
+                 "actor_id":"152584286","repository_visibility":"public","ref":"refs/heads/main",
+                 "runner_environment":"github-hosted","event_name":"push","run_id":os.environ["GITHUB_RUN_ID"],
+                 "workflow_ref":repo+"/.github/workflows/mmibkr-operator-snapshot-read-bridge-r1.yml@refs/heads/main",
+                 "job_workflow_ref":repo+"/.github/workflows/mmibkr-operator-live-presentation-read-r1.yml@"+pin,
+                 "job_workflow_sha":pin}
+          if any(str(c.get(k,""))!=v for k,v in check.items()):raise SystemExit("live reusable OIDC identity held")
+          print("MMIBKR_LIVE_PRESENTATION_REUSABLE_IDENTITY_MATCH=1")
+          PY
+          status="$(curl --silent --show-error --max-time 20 --max-filesize 524288 \
+            -o "$root/private.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $token" \
+            -H 'Accept: application/json' \
+            -H "X-MMIBKR-Caller-Run-Id: $GITHUB_RUN_ID" \
+            -H 'X-MMIBKR-Read-Scope: live_presentation' \
+            "$OPERATOR_CONSOLE_URL/v1/operator-snapshot-read")"
+          unset token
+          [[ "$status" == 200 ]]
+          chmod 600 "$root/private.json"
+          python reviewed/scripts/mmibkr_operator_snapshot_read_bridge_v1.py \
+            --machine-read "$root/private.json" --request "$root/request.json" \
+            --observed-run-id "$GITHUB_RUN_ID" --observed-workflow-sha "$TRUSTED_JOB_SHA" \
+            --output-dir "$root/ciphertext"
+          rm -f "$root/private.json"
+
+      - name: Upload only encrypted return
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mmibkr-operator-live-presentation-encrypted-${{ github.run_id }}
+          path: ${{ runner.temp }}/mmibkr-live-presentation/ciphertext
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Publish ciphertext-only return through existing exchange
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/mmibkr-live-presentation"
+          python - "$root" <<'PY'
+          import base64, hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          envelope_path=root/"ciphertext"/"operator-snapshot-envelope.json"
+          envelope=json.loads(envelope_path.read_text())
+          request=json.loads((root/"request.json").read_text())
+          rid=request.get("request_id")
+          if (not isinstance(rid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{12,96}",rid)
+              or envelope.get("schema")!="mmibkr.live_presentation_encrypted_return_x25519.v1"
+              or envelope.get("request_id")!=rid
+              or envelope.get("recipient_key_id")!=request.get("recipient_key_id")
+              or envelope.get("plaintext_published") is not False):
+              raise SystemExit("live encrypted return identity held")
+          prefix=f"rendezvous/returns/mmibkr-operator-snapshot/{rid}/"
+          files=[]
+          chunks=envelope.get("chunks")
+          if not isinstance(chunks,list) or not 1<=len(chunks)<=100:
+              raise SystemExit("live encrypted chunks held")
+          for i,chunk in enumerate(chunks):
+              name=f"operator-snapshot-{i:03d}.txt"
+              path=root/"ciphertext"/name
+              raw=path.read_bytes()
+              if (chunk.get("local_name")!=name or chunk.get("path")!=prefix+name
+                      or chunk.get("chars")!=len(raw) or len(raw)>8000
+                      or hashlib.sha256(raw).hexdigest()!=chunk.get("sha256")):
+                  raise SystemExit("live encrypted chunk identity held")
+              files.append((prefix+name,raw))
+          files.append((prefix+"operator-snapshot-envelope.json",envelope_path.read_bytes()))
+          repo="XoticHaze/research-compute-public-"
+          for path,raw in files:
+              existing=subprocess.run(["gh","api",f"/repos/{repo}/contents/{path}?ref=rendezvous-exchange"],capture_output=True)
+              if existing.returncode==0:raise SystemExit("live return request already exists")
+              subprocess.run(["gh","api","--method","PUT",f"/repos/{repo}/contents/{path}",
+                              "-f","message=operator: encrypted live presentation return",
+                              "-f","content="+base64.b64encode(raw).decode("ascii"),
+                              "-f","branch=rendezvous-exchange"],check=True,stdout=subprocess.DEVNULL)
+          print("MMIBKR_LIVE_PRESENTATION_CIPHERTEXT_ONLY_RETURN_PUBLISHED=1")
+          PY
+
+      - name: Destroy private working material
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/mmibkr-live-presentation"
+          echo 'MMIBKR_LIVE_PRESENTATION_PLAINTEXT_DESTROYED=1'
