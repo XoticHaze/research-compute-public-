@@ -2,9 +2,14 @@ name: MM-IBKR Pi Operator Bridge R1 (owner-gated review candidate)
 
 # Disabled by default: owner must independently admit private Git read issuer,
 # exact workflow SHA, Cloudflare Access/Worker binding and public execution route.
-# No push, pull_request, cron or repository_dispatch execution trigger.
+# A single exact fixed push marker admits only a read-only commitment receipt.
+# Actual publication remains explicit manual and owner-enabled; no publish push/cron.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - rendezvous/fire/mmibkr-pi-operator-origin-commitment-r1.json
 
 permissions:
   contents: read
@@ -16,7 +21,7 @@ concurrency:
 
 jobs:
   publish:
-    if: ${{ vars.MMIBKR_PI_BRIDGE_OWNER_ENABLED == 'true' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.MMIBKR_PI_BRIDGE_OWNER_ENABLED == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -43,3 +48,18 @@ jobs:
           umask 077
           python -m pip install --disable-pip-version-check cryptography==46.0.1
           python scripts/mmibkr_pi_operator_bridge_v1.py
+
+  fixed-origin-commitment-only:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == 'XoticHaze' && github.run_attempt == 1 }}
+    permissions:
+      contents: read
+    uses: XoticHaze/research-compute-public-/.github/workflows/mmibkr-pi-origin-commitment-immutable-r1.yml@3a92919ec76145c81d459b59ed670f42161c65de
+    secrets:
+      PI_OUTBOX_REPO: ${{ secrets.PI_OUTBOX_REPO }}
+      PI_OUTBOX_REF: ${{ secrets.PI_OUTBOX_REF }}
+      PI_OUTBOX_PREFIX: ${{ secrets.PI_OUTBOX_PREFIX }}
+      PI_OUTBOX_OPAQUE_BINDING_ID: ${{ secrets.PI_OUTBOX_OPAQUE_BINDING_ID }}
+      PI_BOT_PRIVATE_RECEIPT_HMAC_KEY_HEX: ${{ secrets.PI_BOT_PRIVATE_RECEIPT_HMAC_KEY_HEX }}
+      PI_BOT_ROOT_VERIFY_PUBKEY_B64: ${{ secrets.PI_BOT_ROOT_VERIFY_PUBKEY_B64 }}
+      PI_BOT_ROOT_VERIFY_KEY_ID: ${{ secrets.PI_BOT_ROOT_VERIFY_KEY_ID }}
+      PI_BOT_ROOT_SIGNER_SOURCE_SHA256: ${{ secrets.PI_BOT_ROOT_SIGNER_SOURCE_SHA256 }}
