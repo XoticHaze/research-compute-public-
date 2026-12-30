@@ -240,12 +240,62 @@ export class AuthorityState {
   }
 }
 
+const HARNESS_REF_PREFIX = SOURCE_REPOSITORY + "/.github/workflows/secure-compute-harness-v1.yml@";
+const BROKER_CONFIG_PATH = "cloudflare/reference-release-broker/wrangler.jsonc";
+function validateHarnessAlignment(alignment) {
+  if (!alignment || typeof alignment !== "object"
+      || Object.keys(alignment).sort().join(",") !== "config_sha256,from_sha,to_sha"
+      || typeof alignment.from_sha !== "string" || typeof alignment.to_sha !== "string"
+      || typeof alignment.config_sha256 !== "string"
+      || !/^[0-9a-f]{40}$/.test(alignment.from_sha)
+      || !/^[0-9a-f]{40}$/.test(alignment.to_sha)
+      || alignment.from_sha === alignment.to_sha
+      || !/^[0-9a-f]{64}$/.test(alignment.config_sha256)) {
+    throw new Error("harness_alignment_rejected");
+  }
+}
+async function loadHarnessConfig(sourceSha, toSha) {
+  const url = "https://raw.githubusercontent.com/" + SOURCE_REPOSITORY + "/" +
+    sourceSha + "/" + BROKER_CONFIG_PATH;
+  const response = await fetch(url, {headers:{"cache-control":"no-cache"}});
+  if (!response.ok) throw new Error("harness_config_unavailable");
+  const text = await response.text();
+  if (text.length > 16384) throw new Error("harness_config_rejected");
+  let config;
+  try { config = JSON.parse(text); } catch { throw new Error("harness_config_rejected"); }
+  if (config?.name !== TARGET_WORKER || config?.vars?.ALLOWED_JOB_WORKFLOW_SHA !== toSha
+      || config?.vars?.ALLOWED_JOB_WORKFLOW_REF !== HARNESS_REF_PREFIX + toSha
+      || config?.vars?.MAX_ADMISSION_SECONDS !== "300"
+      || config?.vars?.MAX_INTENT_SECONDS !== "259200") {
+    throw new Error("harness_config_rejected");
+  }
+  return sha256Hex(text);
+}
+
+async function approvedHarnessAlignment(env, sourceSha) {
+  const from = String(env.APPROVED_HARNESS_FROM_SHA || "");
+  const to = String(env.APPROVED_HARNESS_TO_SHA || "");
+  if (!from && !to) return null;
+  // The independently authenticated neutral owner must set all three pins.
+  // No caller argument, GitHub ref, or ordinary factory may enable a rotation.
+  if (sourceSha !== env.APPROVED_BROKER_SOURCE_SHA
+      || !/^[0-9a-f]{40}$/.test(from) || !/^[0-9a-f]{40}$/.test(to)
+      || from === to) throw new Error("harness_alignment_owner_pin_rejected");
+  const alignment = {from_sha:from,to_sha:to,config_sha256:await loadHarnessConfig(sourceSha,to)};
+  validateHarnessAlignment(alignment);
+  return alignment;
+}
+
 function validateClaims(node) {
   const fields = new Set([
     "schema","issuer","maintenance_id","target_worker","candidate_source_sha",
     "files","candidate_package_sha256","expected_current_version","rollback_version",
     "expected_broker_key_id","not_before","expires_at"
   ]);
+  if (node && Object.hasOwn(node, "harness_alignment")) {
+    fields.add("harness_alignment");
+    validateHarnessAlignment(node.harness_alignment);
+  }
   if (!node || Object.keys(node).length !== fields.size ||
       Object.keys(node).some(k => !fields.has(k))) throw new Error("maintenance_fields_rejected");
   if (node.schema !== SCHEMA || node.issuer !== ISSUER) throw new Error("maintenance_schema_rejected");
@@ -347,6 +397,7 @@ async function authorize(request, env) {
   if (await verifiedBrokerKeyId(liveKeyNode) !== brokerKey) throw new Error("broker_public_key_mismatch");
 
   const hashes = await fetchCandidateHashes(sourceSha);
+  const alignment = await approvedHarnessAlignment(env, sourceSha);
   const now = Math.floor(Date.now()/1000);
   const claims = {
     schema: SCHEMA,
@@ -361,6 +412,7 @@ async function authorize(request, env) {
     expected_broker_key_id: brokerKey,
     not_before: now - 5,
     expires_at: now + 300,
+    ...(alignment ? {harness_alignment:alignment} : {}),
   };
   const stub = await stateStub(env);
   const signed = await stub.fetch("https://authority-state/sign", {

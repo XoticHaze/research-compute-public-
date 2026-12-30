@@ -128,7 +128,45 @@ function utf8Base64(value) {
 // Maintenance may inherit ONLY exact, independently attested bindings from
 // the currently 100%-deployed broker version. Do not drop the new signer DO,
 // silently revert to legacy JWK, or carry an initial-issue approval forever.
-async function approvedBrokerBindings(env, token, workerId, current) {
+const HARNESS_REF_PREFIX = SOURCE_REPOSITORY + "/.github/workflows/secure-compute-harness-v1.yml@";
+const BROKER_CONFIG_PATH = "cloudflare/reference-release-broker/wrangler.jsonc";
+function validateHarnessAlignment(alignment) {
+  if (!alignment || typeof alignment !== "object"
+      || Object.keys(alignment).sort().join(",") !== "config_sha256,from_sha,to_sha"
+      || typeof alignment.from_sha !== "string" || typeof alignment.to_sha !== "string"
+      || typeof alignment.config_sha256 !== "string"
+      || !/^[0-9a-f]{40}$/.test(alignment.from_sha)
+      || !/^[0-9a-f]{40}$/.test(alignment.to_sha)
+      || alignment.from_sha === alignment.to_sha
+      || !/^[0-9a-f]{64}$/.test(alignment.config_sha256)) {
+    throw new Error("harness_alignment_rejected");
+  }
+}
+async function loadHarnessConfig(sourceSha, toSha) {
+  const url = "https://raw.githubusercontent.com/" + SOURCE_REPOSITORY + "/" +
+    sourceSha + "/" + BROKER_CONFIG_PATH;
+  const response = await fetch(url, {headers:{"cache-control":"no-cache"}});
+  if (!response.ok) throw new Error("harness_config_unavailable");
+  const text = await response.text();
+  if (text.length > 16384) throw new Error("harness_config_rejected");
+  let config;
+  try { config = JSON.parse(text); } catch { throw new Error("harness_config_rejected"); }
+  if (config?.name !== TARGET_WORKER || config?.vars?.ALLOWED_JOB_WORKFLOW_SHA !== toSha
+      || config?.vars?.ALLOWED_JOB_WORKFLOW_REF !== HARNESS_REF_PREFIX + toSha
+      || config?.vars?.MAX_ADMISSION_SECONDS !== "300"
+      || config?.vars?.MAX_INTENT_SECONDS !== "259200") {
+    throw new Error("harness_config_rejected");
+  }
+  return sha256Hex(text);
+}
+
+function harnessPair(bindings, sha) {
+  return bindings.get("ALLOWED_JOB_WORKFLOW_SHA")?.type === "plain_text"
+    && bindings.get("ALLOWED_JOB_WORKFLOW_SHA")?.text === sha
+    && bindings.get("ALLOWED_JOB_WORKFLOW_REF")?.type === "plain_text"
+    && bindings.get("ALLOWED_JOB_WORKFLOW_REF")?.text === HARNESS_REF_PREFIX + sha;
+}
+async function approvedBrokerBindings(env, token, workerId, current, manifest) {
   const response = await cfFetch(env, token,
     "/workers/workers/" + workerId + "/versions/" + current);
   const body = await response.json().catch(()=>({}));
@@ -179,12 +217,28 @@ async function approvedBrokerBindings(env, token, workerId, current) {
       required.push("BROKER_SIGNER_MODE");
     }
   }
-  return {
-    vault,
-    inherited:required.map(name => ({
-      type:"inherit", name, version_id:current,
-    })),
-  };
+  const inherited = required.map(name => ({type:"inherit", name, version_id:current}));
+  const alignment = manifest.harness_alignment;
+  if (Object.hasOwn(manifest, "harness_alignment")) {
+    validateHarnessAlignment(alignment);
+    if (!vault || !harnessPair(map, alignment.from_sha)
+        || map.get("MAX_ADMISSION_SECONDS")?.text !== "300"
+        || map.get("MAX_INTENT_SECONDS")?.text !== "259200"
+        || !["GRANT_LEDGER","BROKER_SIGNER_VAULT"].every(name=>
+          typeof map.get(name)?.namespace_id === "string" && map.get(name).namespace_id.length >= 8)) {
+      throw new Error("harness_alignment_live_predecessor_rejected");
+    }
+    if (await loadHarnessConfig(manifest.candidate_source_sha, alignment.to_sha) !== alignment.config_sha256) {
+      throw new Error("harness_alignment_config_digest_rejected");
+    }
+    // The exact signed SHA/REF pair is the ONLY permitted non-inherited
+    // binding. Keep the existing verifier, limits, ledger, and signer vault.
+    for (const [name,text] of [["ALLOWED_JOB_WORKFLOW_SHA",alignment.to_sha],
+      ["ALLOWED_JOB_WORKFLOW_REF",HARNESS_REF_PREFIX + alignment.to_sha]]) {
+      inherited[inherited.findIndex(x=>x.name===name)] = {type:"plain_text",name,text};
+    }
+  }
+  return {vault, inherited, alignment, originalBindings:alignment ? map : null};
 }
 
 async function uploadVersion(env, token, manifest, contents, workerId, bindingPlan) {
@@ -279,7 +333,7 @@ async function maintainManifest(wrapper, env) {
   const current = await activeVersion(env, token);
   if (current !== manifest.expected_current_version) throw new Error("current_version_mismatch");
   const workerId = await brokerWorkerIdentity(env, token);
-  const bindingPlan = await approvedBrokerBindings(env, token, workerId, current);
+  const bindingPlan = await approvedBrokerBindings(env, token, workerId, current, manifest);
   const contents = await fetchCandidate(manifest);
 
   // The only authoritative mutation boundary begins here. Consume the
@@ -301,6 +355,29 @@ async function maintainManifest(wrapper, env) {
       throw new Error("preupload_version_mismatch");
     }
     newVersion = await uploadVersion(env, token, manifest, contents, workerId, bindingPlan);
+    if (bindingPlan.alignment) {
+      const readback = await cfFetch(env, token, "/workers/workers/" + workerId + "/versions/" + newVersion);
+      const node = await readback.json().catch(()=>({}));
+      const rows = node?.result?.bindings || node?.result?.resources?.bindings;
+      if (!readback.ok || node?.success !== true || node?.result?.id !== newVersion
+          || !Array.isArray(rows) || rows.some(x=>!x || typeof x.name !== "string")
+          || new Set(rows.map(x=>x.name)).size !== rows.length
+          || !harnessPair(new Map(rows.map(x=>[x.name,x])), bindingPlan.alignment.to_sha)) {
+        throw new Error("harness_alignment_uploaded_version_rejected");
+      }
+      const actual = new Map(rows.map(x=>[x.name,x]));
+      const prior = bindingPlan.originalBindings;
+      if (actual.size !== bindingPlan.inherited.length
+          || bindingPlan.inherited.some(x=>!actual.has(x.name))
+          || ["GRANT_LEDGER","BROKER_SIGNER_VAULT"].some(name=>
+            actual.get(name)?.namespace_id !== prior.get(name)?.namespace_id
+            || actual.get(name)?.class_name !== prior.get(name)?.class_name)
+          || ["MAX_ADMISSION_SECONDS","MAX_INTENT_SECONDS","BROKER_SIGNER_MODE"].some(name=>
+            actual.get(name)?.text !== prior.get(name)?.text)
+          || actual.get("AUTHORITY_PUBLIC_B64")?.type !== prior.get("AUTHORITY_PUBLIC_B64")?.type) {
+        throw new Error("harness_alignment_uploaded_binding_identity_rejected");
+      }
+    }
     if (await activeVersion(env, token) !== current) {
       throw new Error("prepromotion_version_mismatch");
     }
@@ -316,7 +393,8 @@ async function maintainManifest(wrapper, env) {
       ok:true, schema:"reference-release-maintenance-receipt-v1",
       maintenance_id:manifest.maintenance_id, source_sha:manifest.candidate_source_sha,
       previous_version:current, deployed_version:newVersion,
-      rollback_performed:false, secret_material_included:false
+      rollback_performed:false, secret_material_included:false,
+      ...(bindingPlan.alignment ? {harness_sha:bindingPlan.alignment.to_sha} : {})
     });
   } catch (error) {
     if (promotionAttempted) {
