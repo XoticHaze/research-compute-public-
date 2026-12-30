@@ -9,8 +9,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = ".github/workflows/secure-compute-harness-v1.yml"
-CALLER_WORKFLOW = ROOT / ".github/workflows/reference-live-release-proof.yml"
+CALLER_WORKFLOW = ROOT / ".github/workflows/mmibkr-canonical-research-session-bau-r1.yml"
 HARNESS_SCRIPT = "scripts/live_reference_harness_v1.py"
+V2_WORKER_SCRIPT = "scripts/reference_placed_job_worker_v2.py"
+V2_FIRE = "rendezvous/fire/mmibkr-canonical-research-session-bau-r1.json"
 BROKER_INDEX = ROOT / "cloudflare/reference-release-broker/src/index.js"
 WRANGLER = ROOT / "cloudflare/reference-release-broker/wrangler.jsonc"
 
@@ -58,13 +60,18 @@ def main() -> int:
 
     if '"worker_key_id": worker_key_id, "intent": intent' not in harness:
         raise RuntimeError("harness_broker_request_shape_mismatch")
-    if 'proof/live/bootstrap-intent.json' not in harness:
+    # The historical H1 bootstrap stays on its original immutable proof.
+    # Current broker alignment is the canonical private V2 worker, which
+    # reuses the signed transport but has its own exact fixed fire path.
+    worker = git_show(source_sha, V2_WORKER_SCRIPT)
+    if (V2_WORKER_SCRIPT not in workflow or V2_FIRE not in worker
+            or 'transport._broker_release(bootstrap["intent"],key_id)' not in worker):
         raise RuntimeError("harness_signed_intent_bootstrap_missing")
 
     expected_url = (
         "https://"
         + str(cfg["name"])
-        + ".slenderiq.workers.dev/v1/release"
+        + ".shared-compute-neutral-authorization.workers.dev/v1/release"
     )
     if f'BROKER_URL = "{expected_url}"' not in harness:
         raise RuntimeError("harness_broker_url_mismatch")
@@ -78,7 +85,7 @@ def main() -> int:
     )
     if expected_uses not in caller:
         raise RuntimeError("caller_harness_pin_mismatch")
-    if "proof/live/bootstrap-intent.json" not in caller:
+    if V2_FIRE not in caller:
         raise RuntimeError("caller_intent_trigger_missing")
 
     broker = BROKER_INDEX.read_text(encoding="utf-8")
