@@ -108,6 +108,12 @@ def main():
         trusted_issuer_id=pinned["issuer_id"],trusted_ed25519_public_b64=pinned["ed25519_public_key_b64"])
     # Copy pinned, fixed canonical workload adapter only; no caller-selected command.
     work=Path(tempfile.mkdtemp(prefix="cc-v2-",dir=os.environ["RUNNER_TEMP"]))
+    # Independently signed fixed media ABI only. Direct MM block below is
+    # untouched, including its original cleanup, size cap and terminal route.
+    if body["invocation"]["portable_session"].get("schema")=="incomeengine.private_native_acquisition_session.v1":
+        from scripts.reference_private_worker_completion_v2 import complete_media_job
+        complete_media_job(body,work)
+        return
     try:
         terminal=execute_canonical(body,work)
         # Enforce existing smaller A1 bucket for direct Contents transport.
