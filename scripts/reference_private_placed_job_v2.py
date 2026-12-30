@@ -33,7 +33,7 @@ INVOCATION = {"schema", "job_id", "job_sha256", "compute_id", "executor_kind",
               "repository", "entrypoint", "portable_session",
               "expected_receipt_schema", "state"}
 BODY = {"schema", "binding", "issuer_id", "placement_nonce", "issued_at",
-        "not_after", "invocation", "return_public_b64"}
+        "not_after", "invocation", "source_commit", "return_public_b64"}
 TERMINAL = {"schema", "binding", "request_sha256", "job_id", "job_sha256",
             "terminal_receipt", "cleanup_contract"}
 CLEANUP = "PROCESS_EXIT_NO_PLAINTEXT_ARTIFACT"
@@ -122,6 +122,7 @@ def validate_body(body: dict, expected_binding: dict, *, now: int) -> None:
          and body["schema"] == REQUEST and body["binding"] == expected_binding,
          "PRIVATE_V2_REQUEST_BINDING")
     validate_invocation(body["invocation"])
+    need(valid(HEX40, body["source_commit"]), "PRIVATE_V2_SOURCE_COMMIT")
     need(valid(IDENT, body["issuer_id"]) and valid(NONCE, body["placement_nonce"])
          and type(body["issued_at"]) is int and type(body["not_after"]) is int
          and body["issued_at"] <= now + 30

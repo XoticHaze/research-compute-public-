@@ -1,0 +1,6 @@
+{
+  "schema": "reference-placement-issuer-v2",
+  "state": "held",
+  "issuer_id": null,
+  "ed25519_public_key_b64": null
+}
