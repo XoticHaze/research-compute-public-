@@ -1,0 +1,6 @@
+{
+  "schema": "reference-placement-issuer-v2",
+  "state": "admitted",
+  "issuer_id": "cc-pi4-private-placement-v1",
+  "ed25519_public_key_b64": "LnnWISVVM4BsyKGXDBhEw//YS1wxcAOPB7pjUtkCJCo="
+}
