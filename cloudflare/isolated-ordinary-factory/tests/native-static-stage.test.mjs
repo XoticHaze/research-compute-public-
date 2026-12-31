@@ -51,9 +51,13 @@ test('real generated dispatcher/policy registers bounded stage and verify, with 
   try{
     build(ACCOUNT,{outDir:d});
     const ix=readFileSync(join(d,'src','index.js'),'utf8');
-    assert.match(ix,/runStaticVersion\(env,req\)/);assert.match(ix,/staticRelease/);
+    assert.match(ix,/runStaticVersion\(env,req,fetch,readAccountAccess\)/);assert.match(ix,/staticRelease/);
     const p=await import(pathToFileURL(join(d,'src','policy.js')).href);
     assert.equal(p.validateRequest(req).operation,req.operation);
+    const media={...req,worker_name:'cc-app-media-engine',worker_id:'07a849efcd734676b9621abcff3ef873'};
+    assert.equal(p.validateRequest(media).worker_name,media.worker_name);
+    assert.throws(()=>p.validateRequest({...media,worker_id:ID}));
+    assert.throws(()=>p.validateRequest({...media,operation:'existing_worker.static_version.serve_private',version_id:version}));
     assert.equal(p.validateRequest({...req,operation:'existing_worker.static_version.verify',version_id:version}).version_id,version);
     assert.match(ix,/runStaticPrivateRelease\(env,req,readAccountAccess\)/);
     assert.equal(p.validateRequest({...req,operation:'existing_worker.static_version.serve_private',version_id:version}).version_id,version);
