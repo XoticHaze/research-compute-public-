@@ -33,6 +33,41 @@ SCHEMA_FIELDS={"schema","source_commit","bundle_sha256","bundle_bytes","bundle_b
 ID=re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{2,39}")
 JOB_ID=re.compile(r"[a-f0-9]{32}")
 
+FAILURE_CATEGORIES=frozenset({
+    "MEDIA_SIGNED_INPUT_REJECTED",
+    "MEDIA_PYTHON_RUNTIME_UNAVAILABLE",
+    "MEDIA_FFMPEG_BOOTSTRAP_FAILED",
+    "MEDIA_NATIVE_DEPENDENCY_IMPORT_FAILED",
+    "MEDIA_NATIVE_DEPENDENCY_BOOTSTRAP_FAILED",
+    "MEDIA_NATIVE_PRETERMINAL_FAILED",
+    "MEDIA_NATIVE_PROVIDER_OR_CACHE_FAILED",
+    "MEDIA_NATIVE_TERMINAL_INVALID",
+    "MEDIA_ARTIFACT_STAGING_FAILED",
+    "MEDIA_EXECUTOR_UNCLASSIFIED",
+})
+
+class MediaFailure(RuntimeError):
+    def __init__(self, category):
+        self.category=category if category in FAILURE_CATEGORIES else "MEDIA_EXECUTOR_UNCLASSIFIED"
+        super().__init__(self.category)
+
+def safe_failure_category(exc):
+    if isinstance(exc,MediaFailure) and exc.category in FAILURE_CATEGORIES:
+        return exc.category
+    return "MEDIA_EXECUTOR_UNCLASSIFIED"
+
+def failure_terminal(body,category):
+    # Exact signed job identity; no raw error strings, URLs, exception text,
+    # stdout/stderr, provider responses or account information. This receipt
+    # is protected by the same run-bound A1 terminal envelope as success.
+    need(category in FAILURE_CATEGORIES,"V2_MEDIA_FAILURE_ENUM")
+    inv=body["invocation"];session=inv["portable_session"]
+    need(session.get("schema")==SESSION and protocol.valid(protocol.HEX64,session.get("request_sha256"))
+         and type(session.get("plan_id")) is str and ID.fullmatch(session["plan_id"]),
+         "V2_MEDIA_FAILURE_IDENTITY")
+    return {"schema":RECEIPT,"plan_id":session["plan_id"],"request_sha256":session["request_sha256"],
+            "job_sha256":inv["job_sha256"],"result":{"state":"failed","failure_category":category}}
+
 def need(ok, code):
     protocol.need(bool(ok),code)
 
@@ -102,76 +137,135 @@ def materialize(body,work):
     return pkg,path,session
 
 def run_adapter(body,work,*,python_bin):
-    pkg,request,session=materialize(body,work)
+    try:
+        pkg,request,session=materialize(body,work)
+    except Exception:
+        raise MediaFailure("MEDIA_SIGNED_INPUT_REJECTED") from None
     cache=work/"cache"
-    # Exact fixed runtime, existing extractor/bootstrap and tools only. Strip
-    # GitHub/OIDC/provider credentials before invoking private package.
+    # Preserve the reviewed Python ABI. The private source still executes only
+    # its fixed native entrypoint, with the same stripped task environment.
     python_bin=Path(python_bin)
-    need(python_bin.is_absolute() and python_bin.is_file(),"V2_MEDIA_PYTHON_UNAVAILABLE")
     env={k:v for k,v in os.environ.items() if k in
          {"PATH","LANG","LC_ALL","SSL_CERT_FILE","SSL_CERT_DIR","TMPDIR"}}
     env.update(HOME=str(work),TMPDIR=str(work),PYTHONDONTWRITEBYTECODE="1")
-    # Fixed public-runner dependency provisioning only on this authenticated
-    # bulk workload. No changes to incumbent MM environment or credentials.
-    package=subprocess.run(["/usr/bin/dpkg-query","-W","-f=${Version}","ffmpeg"],
-        env=env,cwd=work,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=False)
-    if package.returncode!=0 or package.stdout.decode().strip()!="7:6.1.1-3ubuntu5":
-        for command in (["/usr/bin/sudo","-n","/usr/bin/apt-get","update"],
-                        ["/usr/bin/sudo","-n","/usr/bin/apt-get","install","--no-install-recommends",
-                         "-y","ffmpeg=7:6.1.1-3ubuntu5"]):
-            check=subprocess.run(command,env=env,cwd=work,stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL,check=False)
-            need(check.returncode==0,"V2_MEDIA_RUNTIME_UNAVAILABLE")
-    check=subprocess.run([str(python_bin),"-I","-B","-c",
-        "import sys,shutil;assert sys.version_info[:2]==(3,12);assert shutil.which('ffmpeg') and shutil.which('ffprobe')"],
-        env=env,cwd=work,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False)
-    need(check.returncode==0,"V2_MEDIA_RUNTIME_UNAVAILABLE")
-    # Native adapter performs its own exact request digest, permission, existing
-    # pinned official extractor bootstrap, provider acquisition and cache receipt.
-    with (work/"execution.log").open("xb") as log:
-        result=subprocess.run([str(python_bin),"-I","-B",str(pkg/ENTRY),
-            "--cache",str(cache),"--plan-id",session["plan_id"],"--request",str(request),
-            "--request-sha256",session["request_sha256"],"--bootstrap-ytdlp"],
-            cwd=pkg,env=env,stdout=log,stderr=log,check=False)
-    need(result.returncode==0,"V2_MEDIA_NATIVE_ACQUISITION_FAILED")
+    try:
+        need(python_bin.is_absolute() and python_bin.is_file(),"V2_MEDIA_PYTHON_UNAVAILABLE")
+        check=subprocess.run([str(python_bin),"-I","-B","-c",
+            "import sys;assert sys.version_info[:2]==(3,12)"],
+            env=env,cwd=work,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False)
+        need(check.returncode==0,"V2_MEDIA_PYTHON_UNAVAILABLE")
+    except Exception:
+        raise MediaFailure("MEDIA_PYTHON_RUNTIME_UNAVAILABLE") from None
+
+    def usable_ffmpeg():
+        for tool in ("ffmpeg","ffprobe"):
+            path=shutil.which(tool,path=env.get("PATH"))
+            if not path:return False
+            try:
+                run=subprocess.run([path,"-version"],env=env,cwd=work,stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL,check=False,timeout=10)
+            except (OSError,subprocess.TimeoutExpired):return False
+            if run.returncode!=0:return False
+        return True
+    # Reuse the runner's actual executable tools. Never downgrade/reinstall
+    # a usable FFmpeg to an obsolete package revision. Only genuinely absent
+    # or broken tools require the existing ordinary distro installation.
+    try:
+        if not usable_ffmpeg():
+            for command in (["/usr/bin/sudo","-n","/usr/bin/apt-get","update"],
+                            ["/usr/bin/sudo","-n","/usr/bin/apt-get","install",
+                             "--no-install-recommends","-y","ffmpeg"]):
+                check=subprocess.run(command,env=env,cwd=work,stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL,check=False)
+                need(check.returncode==0,"V2_MEDIA_FFMPEG_INSTALL_FAILED")
+            need(usable_ffmpeg(),"V2_MEDIA_FFMPEG_UNAVAILABLE")
+    except Exception:
+        raise MediaFailure("MEDIA_FFMPEG_BOOTSTRAP_FAILED") from None
+
+    # Invoke the existing exact native source module's original run() function
+    # once. Separate its already-existing pinned extractor bootstrap from its
+    # native request/cache/provider stage in the SAME process. No duplicate
+    # dependency download, changed package bytes, alternate provider, log
+    # parsing, untrusted executable arguments or extra source acquisition.
+    driver = ("import sys; from pathlib import Path\n"
+              "pkg,cache,plan,request,digest=sys.argv[1:]\n"
+              "sys.path.insert(0,pkg)\n"
+              "try:\n import native_acquisition as n\n"
+              "except Exception: sys.exit(20)\n"
+              "try:\n Path(cache).mkdir(mode=0o700,exist_ok=True); n.ensure_ytdlp(Path(cache))\n"
+              "except Exception: sys.exit(21)\n"
+              "try:\n terminal=n.run(Path(cache),plan,Path(request),digest,bootstrap=False)\n"
+              "except Exception: sys.exit(22)\n"
+              "sys.exit(0 if terminal.get('result',{}).get('state')=='cached' else 23)\n")
+    try:
+        with (work/"execution.log").open("xb") as log:
+            result=subprocess.run([str(python_bin),"-I","-B","-c",driver,str(pkg),str(cache),
+                session["plan_id"],str(request),session["request_sha256"]],
+                cwd=pkg,env=env,stdout=log,stderr=log,check=False)
+    except Exception:
+        raise MediaFailure("MEDIA_NATIVE_PRETERMINAL_FAILED") from None
+    codes={20:"MEDIA_NATIVE_DEPENDENCY_IMPORT_FAILED",21:"MEDIA_NATIVE_DEPENDENCY_BOOTSTRAP_FAILED",
+           22:"MEDIA_NATIVE_PRETERMINAL_FAILED"}
+    if result.returncode in codes:raise MediaFailure(codes[result.returncode])
     terminal_path=cache/"native-acquisition-results"/session["plan_id"]/"receipt.json"
-    exact_file(terminal_path,max_bytes=120000)
-    terminal=json.loads(terminal_path.read_bytes(),object_pairs_hook=protocol._unique)
-    row=terminal.get("result",{});r=row.get("receipt",{});id=row.get("id")
-    need(terminal.get("schema")==RECEIPT and terminal.get("plan_id")==session["plan_id"]
-         and terminal.get("request_sha256")==session["request_sha256"]
-         and row.get("state")=="cached" and isinstance(id,str) and JOB_ID.fullmatch(id)
-         and r.get("schema")=="incomeengine.source_pull_receipt.v1"
-         and r.get("state")=="CACHED_VIDEO_LOCAL" and r.get("acquisition_mode")=="youtube_watch"
-         and r.get("provider_download_observed") is True
-         and protocol.valid(protocol.HEX64,r.get("source_sha256"))
-         and protocol.valid(protocol.HEX64,r.get("thumbnail_sha256"))
-         and protocol.valid(protocol.HEX64,r.get("grant_sha256")),
-         "V2_MEDIA_NATIVE_RECEIPT")
-    source=cache/"objects"/r["source_sha256"][:2]/r["source_sha256"]
-    thumb=cache/"objects"/r["thumbnail_sha256"][:2]/r["thumbnail_sha256"]
-    grant=cache/"workbench-jobs"/id/"authorization.json"
-    need(type(r.get("bytes")) is int and exact_file(source)==r["bytes"],
-         "V2_MEDIA_SOURCE_BYTES")
-    exact_file(thumb);exact_file(grant,max_bytes=16000)
-    # Grant SHA comes from incumbent canonical grant JSON, not file formatting.
-    g=json.loads(grant.read_bytes(),object_pairs_hook=protocol._unique)
-    need(sha(json.dumps(g,sort_keys=True,separators=(",",":")).encode())==r["grant_sha256"],
-         "V2_MEDIA_GRANT_IDENTITY")
-    return terminal,(source,thumb,grant)
+    try:
+        exact_file(terminal_path,max_bytes=120000)
+        terminal=json.loads(terminal_path.read_bytes(),object_pairs_hook=protocol._unique)
+        need(terminal.get("schema")==RECEIPT and terminal.get("plan_id")==session["plan_id"]
+             and terminal.get("request_sha256")==session["request_sha256"],
+             "V2_MEDIA_NATIVE_TERMINAL_IDENTITY")
+    except Exception:
+        raise MediaFailure("MEDIA_NATIVE_TERMINAL_INVALID" if result.returncode==0
+                           else "MEDIA_NATIVE_PRETERMINAL_FAILED") from None
+    row=terminal.get("result")
+    if not isinstance(row,dict):raise MediaFailure("MEDIA_NATIVE_TERMINAL_INVALID")
+    if result.returncode==23 and row.get("state")=="failed":
+        # Owning source intentionally collapses provider access, extractor and
+        # cache failures. We can prove this Workbench terminal was failed,
+        # not infer a specific provider response from its discarded text.
+        raise MediaFailure("MEDIA_NATIVE_PROVIDER_OR_CACHE_FAILED")
+    if result.returncode!=0:raise MediaFailure("MEDIA_NATIVE_TERMINAL_INVALID")
+    try:
+        row=terminal.get("result",{});r=row.get("receipt",{});id=row.get("id")
+        need(terminal.get("schema")==RECEIPT and terminal.get("plan_id")==session["plan_id"]
+             and terminal.get("request_sha256")==session["request_sha256"]
+             and row.get("state")=="cached" and isinstance(id,str) and JOB_ID.fullmatch(id)
+             and r.get("schema")=="incomeengine.source_pull_receipt.v1"
+             and r.get("state")=="CACHED_VIDEO_LOCAL" and r.get("acquisition_mode")=="youtube_watch"
+             and r.get("provider_download_observed") is True
+             and protocol.valid(protocol.HEX64,r.get("source_sha256"))
+             and protocol.valid(protocol.HEX64,r.get("thumbnail_sha256"))
+             and protocol.valid(protocol.HEX64,r.get("grant_sha256")),
+             "V2_MEDIA_NATIVE_RECEIPT")
+        source=cache/"objects"/r["source_sha256"][:2]/r["source_sha256"]
+        thumb=cache/"objects"/r["thumbnail_sha256"][:2]/r["thumbnail_sha256"]
+        grant=cache/"workbench-jobs"/id/"authorization.json"
+        need(type(r.get("bytes")) is int and exact_file(source)==r["bytes"],
+             "V2_MEDIA_SOURCE_BYTES")
+        exact_file(thumb);exact_file(grant,max_bytes=16000)
+        # Grant SHA comes from incumbent canonical grant JSON, not file formatting.
+        g=json.loads(grant.read_bytes(),object_pairs_hook=protocol._unique)
+        need(sha(json.dumps(g,sort_keys=True,separators=(",",":")).encode())==r["grant_sha256"],
+             "V2_MEDIA_GRANT_IDENTITY")
+        return terminal,(source,thumb,grant)
+    except Exception:
+        raise MediaFailure("MEDIA_NATIVE_TERMINAL_INVALID") from None
 
 def execute_media(body,work,*,python_bin,cipher_directory):
     terminal,paths=run_adapter(body,work,python_bin=python_bin)
     r=terminal["result"]["receipt"]
-    with contextlib.ExitStack() as stack:
-        objects=[]
-        for slot,path in enumerate(paths):
-            size=exact_file(path)
-            expected=(r["source_sha256"] if slot==0 else r["thumbnail_sha256"]
-                      if slot==1 else sha(path.read_bytes()))
-            objects.append((slot,stack.enter_context(path.open("rb")),size,expected))
-        manifests=artifact.stage_artifact(objects,body=body,directory=cipher_directory)
-    terminal.update(manifests,job_sha256=body["invocation"]["job_sha256"])
+    try:
+        with contextlib.ExitStack() as stack:
+            objects=[]
+            for slot,path in enumerate(paths):
+                size=exact_file(path)
+                expected=(r["source_sha256"] if slot==0 else r["thumbnail_sha256"]
+                          if slot==1 else sha(path.read_bytes()))
+                objects.append((slot,stack.enter_context(path.open("rb")),size,expected))
+            manifests=artifact.stage_artifact(objects,body=body,directory=cipher_directory)
+        terminal.update(manifests,job_sha256=body["invocation"]["job_sha256"])
+    except Exception:
+        raise MediaFailure("MEDIA_ARTIFACT_STAGING_FAILED") from None
     # All native receipt and source identity remains private. Outer incumbent
     # worker cleans plaintext work before staging only the sealed terminal.
     return terminal

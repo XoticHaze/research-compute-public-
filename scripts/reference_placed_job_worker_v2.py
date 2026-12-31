@@ -112,7 +112,7 @@ def main():
     # untouched, including its original cleanup, size cap and terminal route.
     if body["invocation"]["portable_session"].get("schema")=="incomeengine.private_native_acquisition_session.v1":
         from scripts.reference_private_worker_completion_v2 import complete_media_job
-        complete_media_job(body,work)
+        complete_media_job(body,work,publish_private_terminal=lambda envelope:put_once(base+"/result.json",envelope))
         return
     try:
         terminal=execute_canonical(body,work)
