@@ -44,6 +44,28 @@ FAILURE_CATEGORIES=frozenset({
     "MEDIA_NATIVE_DEPENDENCY_BOOTSTRAP_FAILED",
     "MEDIA_NATIVE_PRETERMINAL_FAILED",
     "MEDIA_NATIVE_PROVIDER_OR_CACHE_FAILED",
+    "MEDIA_ACQ_PROVIDER_RUNTIME_MISSING_OBSERVED",
+    "MEDIA_ACQ_PROVIDER_FORMAT_UNAVAILABLE",
+    'MEDIA_ACQ_CACHE_CAPACITY_FAILED',
+    'MEDIA_ACQ_CACHE_INGEST_FAILED',
+    'MEDIA_ACQ_CACHE_LOOKUP_FAILED',
+    'MEDIA_ACQ_EXTRACTOR_IMPORT_FAILED',
+    'MEDIA_ACQ_EXTRACTOR_INIT_FAILED',
+    'MEDIA_ACQ_MEDIA_PROBE_FAILED',
+    'MEDIA_ACQ_OUTPUT_MISSING_INVALID',
+    'MEDIA_ACQ_PROVIDER_ACCESS_RESTRICTED',
+    'MEDIA_ACQ_PROVIDER_EXPECTED_REJECTION',
+    'MEDIA_ACQ_PROVIDER_EXTRACTOR_FAILED',
+    'MEDIA_ACQ_PROVIDER_HTTP_FAILED',
+    'MEDIA_ACQ_PROVIDER_RATE_LIMITED',
+    'MEDIA_ACQ_PROVIDER_TRANSPORT_FAILED',
+    'MEDIA_ACQ_PROVIDER_UNSUPPORTED',
+    'MEDIA_ACQ_RECEIPT_PERSIST_FAILED',
+    'MEDIA_ACQ_SOURCE_IDENTITY_MISMATCH',
+    'MEDIA_ACQ_SOURCE_NOT_COMPLETED',
+    'MEDIA_ACQ_THUMBNAIL_FAILED',
+    'MEDIA_ACQ_UNCLASSIFIED',
+    'MEDIA_ACQ_VALIDATION_FAILED',
     "MEDIA_NATIVE_TERMINAL_INVALID",
     "MEDIA_ARTIFACT_STAGING_FAILED",
     "MEDIA_EXECUTOR_UNCLASSIFIED",
@@ -258,9 +280,11 @@ def run_adapter(body,work,*,python_bin):
     row=terminal.get("result")
     if not isinstance(row,dict):raise MediaFailure("MEDIA_NATIVE_TERMINAL_INVALID")
     if result.returncode==23 and row.get("state")=="failed":
-        # Owning source intentionally collapses provider access, extractor and
-        # cache failures. We can prove this Workbench terminal was failed,
-        # not infer a specific provider response from its discarded text.
+        # Only the owner's native bounded category, never raw detail, log,
+        # URL, exception message, content, or credentials, crosses ciphertext.
+        category=row.get("failure_category")
+        if isinstance(category,str) and category in FAILURE_CATEGORIES and category.startswith("MEDIA_ACQ_"):
+            raise MediaFailure(category)
         raise MediaFailure("MEDIA_NATIVE_PROVIDER_OR_CACHE_FAILED")
     if result.returncode!=0:raise MediaFailure("MEDIA_NATIVE_TERMINAL_INVALID")
     try:
