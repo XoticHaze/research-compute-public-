@@ -8,27 +8,29 @@ const HEX32=/^[a-f0-9]{32}$/;
 const HEX64=/^[a-f0-9]{64}$/;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const TARGET='cc-app-static-assets-proof';
+const MEDIA='cc-app-media-engine',MEDIA_ID='07a849efcd734676b9621abcff3ef873';
 const MAX_FILE=2*1024*1024,MAX_TOTAL=4*1024*1024,MAX_FILES=12;
-const MIME=Object.freeze({html:'text/html; charset=utf-8',css:'text/css; charset=utf-8',js:'application/javascript; charset=utf-8',json:'application/json',png:'image/png',glb:'model/gltf-binary',txt:'text/plain; charset=utf-8'});
+const MIME=Object.freeze({html:'text/html; charset=utf-8',css:'text/css; charset=utf-8',js:'application/javascript; charset=utf-8',json:'application/json',png:'image/png',glb:'model/gltf-binary',txt:'text/plain; charset=utf-8',bin:'application/octet-stream'});
 const enc=new TextEncoder();
 function requireThat(x,code){if(!x)throw Error(code);}
-function safePath(p){return typeof p==='string'&&p.length<=180&&/^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$/.test(p)&&!p.includes('..');}
+function safePath(p,media=false){return typeof p==='string'&&p.length<=(media?256:180)&&/^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$/.test(p)&&!p.includes('..');}
 function extension(p){return p.split('.').at(-1).toLowerCase();}
 function base64(bytes){let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s);}
 async function digest(bytes){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');}
 function target(t){
-  requireThat(t?.account_id===ACCOUNT&&t.worker_name===TARGET&&HEX32.test(t.worker_id),'static_asset_target_denied');
-  requireThat(t.identity_verified===true&&t.factory_managed===true&&t.ingress_disabled===true&&t.previews_disabled===true,'static_asset_target_preflight_required');
+  requireThat(t?.account_id===ACCOUNT&&HEX32.test(t.worker_id)&&(t.worker_name===TARGET||(t.worker_name===MEDIA&&t.worker_id===MEDIA_ID)),'static_asset_target_denied');
+  requireThat(t.identity_verified===true&&t.factory_managed===true&&(t.worker_name===MEDIA?t.existing_private_ingress_verified===true:t.ingress_disabled===true)&&t.previews_disabled===true,'static_asset_target_preflight_required');
 }
 export async function prepareAssetManifest(t,entries,readBytes){
   target(t);
-  requireThat(Array.isArray(entries)&&entries.length>0&&entries.length<=MAX_FILES,'asset_count_limit');
+  const media=t.worker_name===MEDIA,maxFiles=media?24:MAX_FILES,maxTotal=media?32*1024*1024:MAX_TOTAL;
+  requireThat(Array.isArray(entries)&&entries.length>0&&entries.length<=maxFiles,'asset_count_limit');
   requireThat(typeof readBytes==='function','asset_reader_missing');
   let total=0;const manifest=Object.create(null),parts=new Map();
   for(const e of entries){
-    requireThat(e&&Object.keys(e).sort().join(',')==='bytes,path,sha256'&&safePath(e.path)&&Object.hasOwn(MIME,extension(e.path))&&HEX64.test(e.sha256)&&Number.isInteger(e.bytes)&&e.bytes>0&&e.bytes<=MAX_FILE,'invalid_asset_manifest_entry');
+    requireThat(e&&Object.keys(e).sort().join(',')==='bytes,path,sha256'&&safePath(e.path,media)&&Object.hasOwn(MIME,extension(e.path))&&HEX64.test(e.sha256)&&Number.isInteger(e.bytes)&&e.bytes>0&&e.bytes<=MAX_FILE,'invalid_asset_manifest_entry');
     requireThat(!Object.hasOwn(manifest,e.path),'duplicate_asset_path');
-    total+=e.bytes;requireThat(total<=MAX_TOTAL,'asset_total_limit');
+    total+=e.bytes;requireThat(total<=maxTotal,'asset_total_limit');
     const bytes=await readBytes(e.path,e.bytes);
     requireThat(bytes instanceof Uint8Array&&bytes.length===e.bytes&&await digest(bytes)===e.sha256,'asset_sha256_mismatch');
     // Cloudflare's documented content ID: SHA256(base64(bytes) + extension), 32 hex.
@@ -36,9 +38,9 @@ export async function prepareAssetManifest(t,entries,readBytes){
     manifest[e.path]={hash,size:e.bytes};
     const prior=parts.get(hash);
     requireThat(!prior||prior.sha256===e.sha256&&prior.mime===MIME[extension(e.path)],'asset_content_id_collision');
-    parts.set(hash,{data,mime:MIME[extension(e.path)],sha256:e.sha256});
+    parts.set(hash,{...(media?{bytes}:{data}),mime:MIME[extension(e.path)],sha256:e.sha256});
   }
-  requireThat(Object.hasOwn(manifest,'/index.html'),'asset_index_required');
+  requireThat(media?Object.keys(manifest).every(p=>p.startsWith('/__cc_media/')):Object.hasOwn(manifest,'/index.html'),'asset_index_required');
   return {manifest,parts,total};
 }
 function jwtLike(x){return typeof x==='string'&&x.length<=16384&&/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(x);}
@@ -57,20 +59,20 @@ async function request(fetcher,path,token,body,allowed){
 }
 export async function uploadAssetSet(t,entries,readBytes,admin,fetcher=fetch){
   const {manifest,parts,total}=await prepareAssetManifest(t,entries,readBytes);
-  const init=await request(fetcher,'/workers/scripts/'+TARGET+'/assets-upload-session',admin,{manifest},[200,201]);
+  const init=await request(fetcher,'/workers/scripts/'+t.worker_name+'/assets-upload-session',admin,{manifest},[200,201]);
   const {jwt,buckets}=init.result;
-  requireThat(jwtLike(jwt)&&Array.isArray(buckets)&&buckets.length<=MAX_FILES,'asset_upload_session_invalid');
+  requireThat(jwtLike(jwt)&&Array.isArray(buckets)&&buckets.length<=(t.worker_name===MEDIA?24:MAX_FILES),'asset_upload_session_invalid');
   const seen=new Set();
   // Validate the entire provider plan before sending any asset bytes.
   for(const bucket of buckets){
-    requireThat(Array.isArray(bucket)&&bucket.length>0&&bucket.length<=MAX_FILES,'asset_bucket_invalid');
+    requireThat(Array.isArray(bucket)&&bucket.length>0&&bucket.length<=(t.worker_name===MEDIA?24:MAX_FILES),'asset_bucket_invalid');
     for(const h of bucket){requireThat(HEX32.test(h)&&parts.has(h)&&!seen.has(h),'asset_bucket_unknown_or_duplicate');seen.add(h);}
   }
   let completion=buckets.length===0?jwt:null;
   for(let i=0;i<buckets.length;i++){
     const form=new FormData();
     for(const h of buckets[i]){
-      const x=parts.get(h);form.append(h,new Blob([x.data],{type:x.mime}),h);
+      const x=parts.get(h);form.append(h,new Blob([x.data??base64(x.bytes)],{type:x.mime}),h);parts.delete(h);
     }
     const r=await request(fetcher,'/workers/assets/upload?base64=true',jwt,form,[200,201]);
     if(i===buckets.length-1){requireThat(r.status===201&&jwtLike(r.result.jwt),'asset_completion_missing');completion=r.result.jwt;}
@@ -97,6 +99,7 @@ export async function createStaticVersion(t,upload,source,sourceDigest,releaseDi
   target(t);
   requireThat(source instanceof Uint8Array&&source.length>0&&source.length<=512*1024&&HEX64.test(sourceDigest)&&await digest(source)===sourceDigest,'static_module_digest_mismatch');
   const metadata=staticVersionMetadata(upload?.completion,releaseDigest);
+  if(t.worker_name===MEDIA){requireThat(Array.isArray(t.preserved_bindings)&&t.preserved_bindings.length===3,'static_media_bindings_missing');metadata.bindings=[...t.preserved_bindings,...metadata.bindings];}
   const payload={...metadata,modules:[{name:'worker.mjs',content_type:'application/javascript+module',content_base64:base64(source)}]};
   const made=await request(fetcher,'/workers/workers/'+t.worker_id+'/versions?deploy=false',admin,payload,[200,201]);
   requireThat(UUID.test(made.result.id),'static_version_identity_invalid');
