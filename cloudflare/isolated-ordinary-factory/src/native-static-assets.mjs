@@ -61,11 +61,11 @@ export async function uploadAssetSet(t,entries,readBytes,admin,fetcher=fetch){
   const {manifest,parts,total}=await prepareAssetManifest(t,entries,readBytes);
   const init=await request(fetcher,'/workers/scripts/'+t.worker_name+'/assets-upload-session',admin,{manifest},[200,201]);
   const {jwt,buckets}=init.result;
-  requireThat(jwtLike(jwt)&&Array.isArray(buckets)&&buckets.length<=entries.length,'asset_upload_session_invalid');
+  requireThat(jwtLike(jwt)&&Array.isArray(buckets)&&buckets.length<=(t.worker_name===MEDIA?24:MAX_FILES),'asset_upload_session_invalid');
   const seen=new Set();
   // Validate the entire provider plan before sending any asset bytes.
   for(const bucket of buckets){
-    requireThat(Array.isArray(bucket)&&bucket.length>0&&bucket.length<=entries.length,'asset_bucket_invalid');
+    requireThat(Array.isArray(bucket)&&bucket.length>0&&bucket.length<=(t.worker_name===MEDIA?24:MAX_FILES),'asset_bucket_invalid');
     for(const h of bucket){requireThat(HEX32.test(h)&&parts.has(h)&&!seen.has(h),'asset_bucket_unknown_or_duplicate');seen.add(h);}
   }
   let completion=buckets.length===0?jwt:null;
