@@ -40,9 +40,10 @@ async function cf(fetcher,admin,route){
   const j=JSON.parse(enc.decode(await bounded(r,2*1024*1024)));
   need(j?.success===true,'static_cf_read_rejected');return j.result;
 }
-async function raw(fetcher,github,commit,file,max){
+async function raw(fetcher,github,commit,file,max,worker=TARGET){
   need(HEX40.test(commit)&&typeof file==='string'&&/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/.test(file)&&!file.includes('..'),'static_source_path_rejected');
-  const url=GH+file+'?ref='+commit;
+  need(worker===TARGET||worker===MEDIA,'static_source_target_rejected');
+  const url=(worker===TARGET?GH:GH.replace(TARGET,MEDIA))+file+'?ref='+commit;
   const r=await fetcher(url,{method:'GET',redirect:'manual',headers:{authorization:'Bearer '+github,accept:'application/vnd.github.raw+json','x-github-api-version':'2022-11-28','user-agent':'commandcenter-cloudflare-factory-v1'}});
   need(r.status===200&&!r.redirected,'static_private_source_unavailable');
   return bounded(r,max);
@@ -99,7 +100,8 @@ async function verifyVersion(fetcher,admin,req,id,manifest,{tag=versionTag(req),
   if(requireInert)await verifiedTarget(fetcher,admin,req);
   return v;
 }
-export async function runStaticVersion(env,req,fetcher=fetch){
+export async function runStaticVersion(env,req,fetcher=fetch,readAccess){
+  if(req?.worker_name===MEDIA)return runMediaStaticVersion(env,req,fetcher,readAccess);
   let phase='contract',mutation=false,id=null;
   try{
     check(env,req);
@@ -250,5 +252,113 @@ export async function runStaticPrivateRelease(env,req,readAccess,fetcher=fetch){
     }
     const category=/^static_[a-z0-9_]{1,100}$/.test(String(e?.message))?e.message:'static_private_unexpected_failure';
     return {status:'failed_or_indeterminate',worker_name:TARGET,worker_id:CANARY_ID,version_id:id,diagnostic:{phase,category,mutation_attempted:mutation},ingress_closed_verified:closed,retry_same_id:false,bearer_returned:false};
+  }
+}
+
+/* Existing Media successor: use the same static session, queue, ledger and
+ * isolated account. Only the exact existing R26 -> R29 private Worker stage.
+ * No preview, production promotion, source credential expansion or new token. */
+const MEDIA='cc-app-media-engine',MEDIA_ID='07a849efcd734676b9621abcff3ef873';
+const MEDIA_HOST='https://cc-app-media-engine.cc-ordinary-deployments.workers.dev';
+const MEDIA_R26='105beb0e7229a1a25ebef166f9e98e96143f743ab252ebbca0f132bb2d8aa9e3';
+const MEDIA_R29='5fb09672f6ce1d4d2a463e8e3fac8fb900a4f352a239687c8d7d1ae94d025892';
+const MEDIA_BINDINGS=[
+ {type:'secrets_store_secret',name:'FRAMEIO_API_TOKEN',store_id:'0c439a4d77aa40e8acfa3a43be48f025',secret_name:'FRAMEIO_API_TOKEN'},
+ {type:'secrets_store_secret',name:'FRAMEIO_CLIENT_SECRET',store_id:'0c439a4d77aa40e8acfa3a43be48f025',secret_name:'FRAMEIO_CLIENT_SECRET'},
+ {type:'durable_object_namespace',name:'FRAMEIO_OAUTH_SESSION',class_name:'FrameIOOAuthSession',namespace_id:'3ce95e5495544683927cceadf4095ebb'}
+];
+function verifyMediaBindings(bindings,assets){
+  need(Array.isArray(bindings)&&bindings.length===MEDIA_BINDINGS.length+(assets?1:0),'static_media_binding_count');
+  for(const spec of MEDIA_BINDINGS){
+    const b=bindings.filter(x=>x.name===spec.name);
+    need(b.length===1&&Object.entries(spec).every(([k,v])=>b[0][k]===v)&&(!b[0].script_name||b[0].script_name===MEDIA),'static_media_binding_mismatch');
+  }
+  if(assets)need(bindings.filter(b=>b.name==='ASSETS'&&b.type==='assets').length===1,'static_media_assets_binding');
+}
+async function mediaReadVersion(fetcher,admin,id,digest,assets,tag=null){
+  need(UUID.test(id),'static_media_version_id');
+  const v=await cf(fetcher,admin,'/workers/workers/'+MEDIA_ID+'/versions/'+id+'?include=modules');
+  need(v.id===id&&(!tag||v.annotations?.['workers/tag']===tag)&&Array.isArray(v.modules)&&v.modules.length===1&&v.modules[0].name==='worker.mjs','static_media_version_identity');
+  need(typeof v.modules[0].content_base64==='string'&&v.modules[0].content_base64.length<=MAX_MODULE*2&&await sha(Uint8Array.from(atob(v.modules[0].content_base64),c=>c.charCodeAt(0)))===digest,'static_media_version_digest');
+  const legacy=await cf(fetcher,admin,'/workers/scripts/'+MEDIA+'/versions/'+id);
+  need(legacy.id===id&&String(legacy.resources?.script_runtime?.compatibility_date).slice(0,10)==='2026-11-18'&&!legacy.resources?.script_runtime?.compatibility_flags?.length,'static_media_runtime');
+  const lb=legacy.resources?.bindings;
+  verifyMediaBindings(lb,assets&&Array.isArray(lb)&&lb.some(b=>b.name==='ASSETS'));
+  if(assets||v.bindings)verifyMediaBindings(v.bindings,assets);
+  if(assets)need(v.assets?.config?.run_worker_first===true&&v.assets.config.html_handling==='none'&&v.assets.config.not_found_handling==='404-page','static_media_worker_first');
+  else need(!v.assets,'static_media_predecessor_assets');
+  return v;
+}
+async function mediaActive(fetcher,admin){
+  const d=await cf(fetcher,admin,'/workers/scripts/'+MEDIA+'/deployments');
+  need(Array.isArray(d.deployments)&&d.deployments.length>0,'static_media_deployment_missing');
+  const rows=[...d.deployments].sort((a,b)=>Date.parse(b.created_on)-Date.parse(a.created_on));
+  need(rows.every(r=>UUID.test(r.id)&&Number.isFinite(Date.parse(r.created_on)))&&(rows.length===1||Date.parse(rows[0].created_on)>Date.parse(rows[1].created_on)),'static_media_deployment_ambiguous');
+  const x=rows[0];need(Array.isArray(x.versions)&&x.versions.length===1&&x.versions[0].percentage===100&&UUID.test(x.versions[0].version_id),'static_media_deployment_split');
+  return {id:x.id,version:x.versions[0].version_id};
+}
+async function mediaTarget(env,req,fetcher,admin,readAccess){
+  const w=await cf(fetcher,admin,'/workers/workers/'+MEDIA_ID);
+  need(w.id===MEDIA_ID&&w.name===MEDIA&&w.tags?.includes(TAG)&&w.subdomain?.enabled===true&&w.subdomain?.previews_enabled===false&&w.subdomain?.url?.replace(/\/$/,'')===MEDIA_HOST,'static_media_target_identity');
+  const a=await readAccess(env,fetcher,{phase:'media_access',mutation_attempted:false},req);
+  for(const path of ['/','/health']){
+    const r=await fetcher(MEDIA_HOST+path,{method:'GET',redirect:'manual',headers:{'cache-control':'no-cache'}});
+    challengeIssuer(r);
+  }
+  const active=await mediaActive(fetcher,admin);
+  return {account_id:ACCOUNT,worker_name:MEDIA,worker_id:MEDIA_ID,identity_verified:true,factory_managed:true,existing_private_ingress_verified:true,previews_disabled:true,active,access:{id:a.id,aud:a.aud},preserved_bindings:MEDIA_BINDINGS};
+}
+async function mediaSource(env,fetcher,github,req){
+  const bytes=await raw(fetcher,github,req.source_commit,'release.json',MAX_MANIFEST,MEDIA);
+  need(await sha(bytes)===req.source_sha256,'static_media_manifest_digest');
+  const m=JSON.parse(enc.decode(bytes));
+  need(m?.schema==='commandcenter.cloudflare.static_assets_release.v1'&&m.worker_name===MEDIA&&m.module_sha256===MEDIA_R29&&Array.isArray(m.files)&&m.files.length>0&&m.files.length<=24,'static_media_manifest_contract');
+  const app=await raw(fetcher,github,req.source_commit,'worker.mjs',MAX_MODULE,MEDIA);
+  need(await sha(app)===MEDIA_R29,'static_media_source_digest');
+  const email=String(env.FACTORY_ALLOWED_EMAILS||'').trim().toLowerCase();
+  need(/^[^@\s*,]+@[^@\s*,]+\.[^@\s*,]+$/.test(email),'static_media_owner_required');
+  const owner=await sha(new TextEncoder().encode(email)),files=[],data=new Map();
+  let total=0;
+  for(const e of m.files){
+    need(e&&Object.keys(e).sort().join(',')==='bytes,path,sha256'&&/^\/__cc_media\/OWNER\/[a-f0-9]{32}\/(?:job\.json|[a-f0-9]{64}\/(?:manifest\.json|part-[0-9]{6}\.bin))$/.test(e.path)&&HEX64.test(e.sha256)&&Number.isInteger(e.bytes)&&e.bytes>0&&e.bytes<=2000000,'static_media_manifest_path');
+    total+=e.bytes;need(total<=32*1024*1024,'static_media_selected_bundle_size');
+    let b=await raw(fetcher,github,req.source_commit,'assets'+e.path,e.bytes,MEDIA);
+    need(b.byteLength===e.bytes&&await sha(b)===e.sha256,'static_media_asset_digest');
+    const path=e.path.replace('/OWNER/','/'+owner+'/');
+    if(e.path.endsWith('/job.json')){
+      const j=JSON.parse(enc.decode(b));need(j.owner==='OWNER'&&j.job?.id===e.path.split('/')[3],'static_media_job_owner');
+      j.owner=owner;b=new TextEncoder().encode(JSON.stringify(j));
+    }
+    need(!data.has(path),'static_media_duplicate');
+    files.push({path,bytes:b.length,sha256:await sha(b)});data.set(path,b);
+  }
+  return {app,files,data,total};
+}
+async function runMediaStaticVersion(env,req,fetcher,readAccess){
+  let phase='contract',mutation=false,id=null;
+  try{
+    need(env.FACTORY_ACCOUNT_ID===ACCOUNT&&env.FACTORY_INSTALLATION_ROLE==='CC_ISOLATED_ORDINARY_ONLY'&&env.FACTORY_STAGE_VERSION_ENABLED==='1'&&env.FACTORY_SCRATCH_RELEASE_ENABLED==='1'&&req.worker_id===MEDIA_ID&&HEX40.test(req.source_commit)&&HEX64.test(req.source_sha256)&&(req.operation===OP||req.operation===VERIFY&&UUID.test(req.version_id))&&typeof readAccess==='function','static_media_route_not_admitted');
+    phase='credential';const admin=await token(env.FACTORY_WORKERS_ADMIN),github=await token(env.FACTORY_QUEUE_GITHUB_TOKEN);
+    phase='target';const target=await mediaTarget(env,req,fetcher,admin,readAccess);
+    await mediaReadVersion(fetcher,admin,target.active.version,MEDIA_R26,false);
+    verifyMediaBindings((await cf(fetcher,admin,'/workers/scripts/'+MEDIA+'/settings')).bindings,false);
+    phase='source';const src=await mediaSource(env,fetcher,github,req);
+    phase='reconcile';const existing=await versionInventory(fetcher,admin,req);
+    if(req.operation===VERIFY){need(existing?.id===req.version_id,'static_media_exact_version_missing');id=existing.id;}
+    else if(existing){id=existing.id;}
+    else{
+      phase='asset_upload_session';mutation=true;
+      const up=await uploadAssetSet(target,src.files,async file=>{const b=src.data.get(file);src.data.delete(file);return b;},admin,fetcher);
+      phase='before_stage';need(JSON.stringify(await mediaActive(fetcher,admin))===JSON.stringify(target.active),'static_media_predecessor_changed');
+      phase='version_create';
+      const v=await createStaticVersion(target,up,src.app,MEDIA_R29,req.source_sha256,admin,fetcher);id=v.version_id;
+    }
+    phase='version_readback';await mediaReadVersion(fetcher,admin,id,MEDIA_R29,true,versionTag(req));
+    const after=await mediaTarget(env,req,fetcher,admin,readAccess);
+    need(JSON.stringify(after.active)===JSON.stringify(target.active)&&JSON.stringify(after.access)===JSON.stringify(target.access),'static_media_active_or_access_changed');
+    return {status:req.operation===VERIFY?'version_verified':'staged_off_traffic',worker_name:MEDIA,worker_id:MEDIA_ID,version_id:id,source_commit:req.source_commit,source_sha256:req.source_sha256,module_sha256:MEDIA_R29,asset_count:src.files.length,asset_bytes:src.total,version_content_readback_verified:true,worker_first_verified:true,asset_bytes_served_verified:false,active_version_id:target.active.version,active_deployment_id:target.active.id,production_promoted:false,access_unchanged:true,previews_enabled:false,mutation_attempted:mutation,bearer_returned:false};
+  }catch(e){
+    const category=/^(static_|asset_)[a-z0-9_]{1,100}$/.test(String(e?.message))?e.message:'static_media_unexpected_failure';
+    return {status:'failed_or_indeterminate',worker_name:MEDIA,worker_id:MEDIA_ID,version_id:id,diagnostic:{phase,category,mutation_attempted:mutation},retry_same_id:false,bearer_returned:false};
   }
 }
