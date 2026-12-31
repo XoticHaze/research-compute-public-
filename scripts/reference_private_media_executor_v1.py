@@ -13,7 +13,10 @@ import io
 import json
 import os
 import re
+import shutil
 import stat
+import tarfile
+import urllib.request
 import subprocess
 import zipfile
 from pathlib import Path
@@ -136,6 +139,61 @@ def materialize(body,work):
     with path.open("xb") as f:f.write(req)
     return pkg,path,session
 
+# Exact single immutable official FFmpeg-Builds Linux64 LGPL archive. No
+# broker/auth material, caller-controlled URL, package manager or elevation.
+FFMPEG_ASSET="ffmpeg-n8.1.4-54-gc9f829d653-linux64-lgpl-8.1.tar.xz"
+FFMPEG_URL=("https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/"
+            "autobuild-2026-12-31-12-43/"+FFMPEG_ASSET)
+FFMPEG_SIZE=56997124
+FFMPEG_SHA256="935863fe4aa505d11892c08e390f50d73072487528ecaede0d11d03d48311d7b"
+
+def usable_ffmpeg(work,env):
+    for tool in ("ffmpeg","ffprobe"):
+        path=shutil.which(tool,path=env.get("PATH"))
+        if not path:return False
+        try:
+            run=subprocess.run([path,"-version"],env=env,cwd=work,stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL,check=False,timeout=10)
+        except (OSError,subprocess.TimeoutExpired):return False
+        if run.returncode!=0:return False
+    return True
+
+def ensure_ffmpeg(work,env):
+    # The hosted runner often already has both tools. A functioning binary
+    # needs no bootstrap, no forced downgrade and no provider interaction.
+    if usable_ffmpeg(work,env):return
+    archive=work/FFMPEG_ASSET
+    digest=hashlib.sha256();total=0
+    with urllib.request.urlopen(FFMPEG_URL,timeout=60) as response, archive.open("xb") as out:
+        need(response.geturl().startswith("https://"),"V2_MEDIA_FFMPEG_HTTPS_REQUIRED")
+        while chunk:=response.read(1024*1024):
+            total+=len(chunk);need(total<=FFMPEG_SIZE,"V2_MEDIA_FFMPEG_ARCHIVE_SIZE")
+            digest.update(chunk);out.write(chunk)
+    need(total==FFMPEG_SIZE and digest.hexdigest()==FFMPEG_SHA256,
+         "V2_MEDIA_FFMPEG_ARCHIVE_DIGEST")
+    bin_dir=work/"ffmpeg-bin";bin_dir.mkdir(mode=0o700)
+    # Never extract the archive tree or links. The verified archive has a
+    # release-named top directory; also allow the same exact bin paths in a
+    # flat archive. Each regular binary is copied to a fixed private path.
+    prefix=FFMPEG_ASSET.removesuffix(".tar.xz")
+    allowed={f"{p}bin/{name}":name for p in ("",prefix+"/", "./"+prefix+"/")
+             for name in ("ffmpeg","ffprobe")}
+    found=set()
+    with tarfile.open(archive,mode="r|xz") as packed:
+        for member in packed:
+            name=allowed.get(member.name)
+            if name is None:continue
+            need(name not in found and member.isreg() and 0<member.size<=256*1024*1024,
+                 "V2_MEDIA_FFMPEG_ARCHIVE_MEMBER")
+            with packed.extractfile(member) as src,(bin_dir/name).open("xb") as dst:
+                shutil.copyfileobj(src,dst,length=1024*1024)
+            need((bin_dir/name).stat().st_size==member.size,"V2_MEDIA_FFMPEG_MEMBER_SIZE")
+            (bin_dir/name).chmod(0o700);found.add(name)
+    need(found=={"ffmpeg","ffprobe"},"V2_MEDIA_FFMPEG_ARCHIVE_BINARIES")
+    archive.unlink()
+    env["PATH"]=str(bin_dir)+os.pathsep+env.get("PATH",os.defpath)
+    need(usable_ffmpeg(work,env),"V2_MEDIA_FFMPEG_UNAVAILABLE")
+
 def run_adapter(body,work,*,python_bin):
     try:
         pkg,request,session=materialize(body,work)
@@ -157,28 +215,8 @@ def run_adapter(body,work,*,python_bin):
     except Exception:
         raise MediaFailure("MEDIA_PYTHON_RUNTIME_UNAVAILABLE") from None
 
-    def usable_ffmpeg():
-        for tool in ("ffmpeg","ffprobe"):
-            path=shutil.which(tool,path=env.get("PATH"))
-            if not path:return False
-            try:
-                run=subprocess.run([path,"-version"],env=env,cwd=work,stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL,check=False,timeout=10)
-            except (OSError,subprocess.TimeoutExpired):return False
-            if run.returncode!=0:return False
-        return True
-    # Reuse the runner's actual executable tools. Never downgrade/reinstall
-    # a usable FFmpeg to an obsolete package revision. Only genuinely absent
-    # or broken tools require the existing ordinary distro installation.
     try:
-        if not usable_ffmpeg():
-            for command in (["/usr/bin/sudo","-n","/usr/bin/apt-get","update"],
-                            ["/usr/bin/sudo","-n","/usr/bin/apt-get","install",
-                             "--no-install-recommends","-y","ffmpeg"]):
-                check=subprocess.run(command,env=env,cwd=work,stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL,check=False)
-                need(check.returncode==0,"V2_MEDIA_FFMPEG_INSTALL_FAILED")
-            need(usable_ffmpeg(),"V2_MEDIA_FFMPEG_UNAVAILABLE")
+        ensure_ffmpeg(work,env)
     except Exception:
         raise MediaFailure("MEDIA_FFMPEG_BOOTSTRAP_FAILED") from None
 
