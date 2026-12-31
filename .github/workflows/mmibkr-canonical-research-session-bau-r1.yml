@@ -15,4 +15,4 @@ permissions:
 
 jobs:
   canonical-session:
-    uses: XoticHaze/research-compute-public-/.github/workflows/secure-compute-harness-v1.yml@0132700d4eb7fdd9b948f0f12518d4c7579d6ad6
+    uses: XoticHaze/research-compute-public-/.github/workflows/secure-compute-harness-v1.yml@8e0a6eb51c788191c9d65e665c244f8b2cbaa5d5
