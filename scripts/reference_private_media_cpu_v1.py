@@ -28,9 +28,9 @@ REPO = "XoticHaze/research-compute-public-"
 ENTRY = "compute_workload.py"
 NAMES = ("source.zip","plan.json","source.mp4","authorization.json")
 FILES = {"clipper.py","clip_kit.py","media_cache.py","native_plan.py","selection_render.py",
-         "review.py","voice_cache.py","compute_workload.py","r19_model.py"}
+         "review.py","voice_cache.py","compute_workload.py","r19_model.py","r19_signals.py"}
 FIELDS = {"schema","source_commit","plan_id","plan_sha256","source_sha256","grant_sha256",
-          "model_identity_sha256","inputs"}
+          "model_identity_sha256","selection_sha256","mode","inputs"}
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{2,39}")
 
 
@@ -50,15 +50,19 @@ def session_for(body):
          s["schema"]==SCHEMA and s["source_commit"]==body["source_commit"] and
          protocol.valid(protocol.HEX40,s["source_commit"]) and ID.fullmatch(s["plan_id"]),
          "V2_CPU_SESSION")
-    for k in ("plan_sha256","source_sha256","grant_sha256","model_identity_sha256"):
+    for k in ("plan_sha256","source_sha256","grant_sha256"):
         need(protocol.valid(protocol.HEX64,s[k]),"V2_CPU_PIN")
-    need(type(s["inputs"]) is list and len(s["inputs"])==4,"V2_CPU_INPUT")
+    need(s["mode"] in ("transcription","render"),"V2_CPU_MODE")
+    render=s["mode"]=="render"
+    need((protocol.valid(protocol.HEX64,s["selection_sha256"]) and s["model_identity_sha256"] is None) if render
+         else (s["selection_sha256"] is None and protocol.valid(protocol.HEX64,s["model_identity_sha256"])),"V2_CPU_MODE_PIN")
+    need(type(s["inputs"]) is list and len(s["inputs"])==(5 if render else 4),"V2_CPU_INPUT")
     for i,row in enumerate(s["inputs"]):
         need(type(row) is dict and set(row)=={"slot","bytes","sha256"} and type(row["slot"]) is int and
              row["slot"]==i and type(row["bytes"]) is int and 0<row["bytes"]<=
-             (4*1024**3 if i==2 else (2*1024**2 if i==0 else 65536)) and
+             (4*1024**3 if i==2 else (2*1024**2 if i in (0,4) else 65536)) and
              protocol.valid(protocol.HEX64,row["sha256"]),"V2_CPU_INPUT")
-    need([r["sha256"] for r in s["inputs"][1:]]==[s[k] for k in ("plan_sha256","source_sha256","grant_sha256")],"V2_CPU_INPUT_PIN")
+    need([r["sha256"] for r in s["inputs"][1:]]==[s[k] for k in ("plan_sha256","source_sha256","grant_sha256")+(("selection_sha256",) if render else ())],"V2_CPU_INPUT_PIN")
     return s
 
 
@@ -85,17 +89,22 @@ def execute(body, work, *, worker_private_b64, get, python_bin, model, cipher_di
     """Return terminal for the incumbent V2 encrypted result publisher.
     Caller owns worker cleanup, typed private failure terminal and admission.
     """
-    s=session_for(body); work=Path(work).absolute(); model=Path(model).absolute()
-    need(work.is_dir() and work.resolve()==work and model.is_dir() and model.resolve()==model,"V2_CPU_RUNTIME")
+    s=session_for(body); work=Path(work).absolute();render=s["mode"]=="render"
+    model=Path(model).absolute() if not render else None
+    need(work.is_dir() and work.resolve()==work and (render or (model.is_dir() and model.resolve()==model)),"V2_CPU_RUNTIME")
     need(shutil.disk_usage(work).free>4*1024**3+sum(r["bytes"] for r in s["inputs"]),"V2_CPU_DISK")
     pd=work/"plans"/s["plan_id"];pd.mkdir(mode=0o700,parents=True)
     (work/"outputs").mkdir(mode=0o700)
-    for i,name in enumerate(NAMES):
+    for i,name in enumerate(NAMES+(("selection.zip",) if render else ())):
         with (pd/name).open("xb+") as f:
             ingress.open_input(body=body,slot=i,worker_private_b64=worker_private_b64,get=get,staging=f)
     plan=json.loads((pd/"plan.json").read_text(),object_pairs_hook=protocol._unique)
-    need(plan=={"schema":"incomeengine.media_transcription_plan.v1",
-                **{k:s[k] for k in ("source_sha256","grant_sha256","model_identity_sha256")}},"V2_CPU_PLAN")
+    if render:
+        need(plan.get("schema")=="incomeengine.media_plan.v3" and
+             all(plan[k]==s[k] for k in ("source_sha256","grant_sha256","selection_sha256")),"V2_CPU_RENDER_PLAN")
+    else:
+        need(plan=={"schema":"incomeengine.media_transcription_plan.v1",
+                    **{k:s[k] for k in ("source_sha256","grant_sha256","model_identity_sha256")}},"V2_CPU_PLAN")
     unpack(pd/"source.zip",work/"source")
     # The exact already-verified V2 signature authorizes this isolated plan only.
     with (work/"accepted-plans.json").open("x") as f:
@@ -104,24 +113,44 @@ def execute(body, work, *, worker_private_b64, get, python_bin, model, cipher_di
     env=dict(os.environ,HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1")
     # Do not pass provider/CI credentials to private inference subprocess.
     env={k:v for k,v in env.items() if k in {"PATH","HOME","LANG","LC_ALL","LD_LIBRARY_PATH","HF_HUB_OFFLINE","TRANSFORMERS_OFFLINE","TMPDIR","SYSTEMROOT"}}
+    from .reference_private_media_executor_v1 import ensure_ffmpeg
+    ensure_ffmpeg(work,env)
     with (work/"execution.log").open("xb") as log:
         proc=subprocess.run([str(python_bin),str(work/"source"/ENTRY),"run","--root",str(work),
-            "--plan-id",s["plan_id"],"--plan-sha256",s["plan_sha256"],"--model",str(model)],
+            "--plan-id",s["plan_id"],"--plan-sha256",s["plan_sha256"]]+([] if render else ["--model",str(model)]),
             cwd=work/"source",env=env,stdout=log,stderr=log,check=False,timeout=7200)
-    need(proc.returncode==0,"V2_CPU_TRANSCRIPTION_FAILED")
+    need(proc.returncode==0,"V2_CPU_WORKLOAD_FAILED")
     out=work/"outputs"/s["plan_id"]
     rpath=out/"receipt.json";tpath=out/"transcript.json"
     receipt=json.loads(rpath.read_text(),object_pairs_hook=protocol._unique)
+    if render:
+        need(receipt["schema"]=="incomeengine.clip_batch.v1" and all(receipt[k]==s[k] for k in
+            ("source_sha256","grant_sha256","selection_sha256")),"V2_CPU_RENDER_RECEIPT")
+        clips=receipt.get("clips",[])
+        need(1<=len(clips)<=10,"V2_CPU_RENDER_COUNT")
+        paths=[rpath]; rows=[]
+        for i,c in enumerate(clips,1):
+            name=f"clip_{i:02}.mp4";p=out/name
+            need(c["file"]==name and p.is_file() and not p.is_symlink() and sha(p)==c["sha256"],"V2_CPU_RENDER_CLIP")
+            paths.append(p);rows.append({"slot":i,"sha256":c["sha256"]})
+        with contextlib.ExitStack() as stack:
+            objects=[(i,stack.enter_context(p.open("rb")),p.stat().st_size,sha(p)) for i,p in enumerate(paths)]
+            bulk=artifact.stage_artifact(objects,body=body,directory=cipher_directory)
+        return {"schema":TERMINAL,"job_sha256":body["invocation"]["job_sha256"],
+                "plan_id":s["plan_id"],"plan_sha256":s["plan_sha256"],"state":"rendered",
+                "receipt_sha256":sha(rpath),"clips":rows,**bulk}
     need(receipt["schema"]==RECEIPT and all(receipt[k]==s[k] for k in
          ("plan_id","plan_sha256","source_sha256","grant_sha256","model_identity_sha256")) and
          receipt["transcript_sha256"]==sha(tpath),"V2_CPU_RECEIPT")
+    apath=out/"analysis.json"
+    need(receipt.get("analysis_sha256")==sha(apath),"V2_CPU_ANALYSIS_RECEIPT")
     with contextlib.ExitStack() as stack:
         objects=[(i,stack.enter_context(p.open("rb")),p.stat().st_size,sha(p))
-                 for i,p in enumerate((rpath,tpath))]
+                 for i,p in enumerate((rpath,tpath,apath))]
         bulk=artifact.stage_artifact(objects,body=body,directory=cipher_directory)
     return {"schema":TERMINAL,"job_sha256":body["invocation"]["job_sha256"],
             "plan_id":s["plan_id"],"plan_sha256":s["plan_sha256"],"state":"transcribed",
-            "receipt_sha256":sha(rpath),"transcript_sha256":sha(tpath),**bulk}
+            "receipt_sha256":sha(rpath),"transcript_sha256":sha(tpath),"analysis_sha256":sha(apath),**bulk}
 
 
 def prepare_runtime(work,session):
@@ -162,7 +191,11 @@ def complete_cpu_job(body,work,*,worker_private_b64,publish_private_terminal):
         try:
             model=os.environ.get("REFERENCE_MEDIA_MODEL_DIR","")
             python=os.environ.get("REFERENCE_MEDIA_PYTHON","")
-            if not model or not Path(model).is_dir() or not python or not Path(python).is_file():
+            if s["mode"]=="render":
+                import sys
+                python=os.environ.get("REFERENCE_MEDIA_PYTHON") or sys.executable
+                model=None
+            elif not model or not Path(model).is_dir() or not python or not Path(python).is_file():
                 category="MEDIA_CPU_MODEL_RUNTIME_UNAVAILABLE"
                 python,model=prepare_runtime(work,s)
             category="MEDIA_CPU_RUNTIME_OR_INPUT_FAILED"
