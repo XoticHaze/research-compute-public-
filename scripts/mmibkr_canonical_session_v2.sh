@@ -9,6 +9,8 @@ set -euo pipefail
 umask 077
 test "${#REQUEST_SOURCE_REF}" = 40
 mkdir -p "$RUNNER_TEMP/mmibkr-source"
+printf '%s\n' 'SOURCE_VAULT' > "$RUNNER_TEMP/canonical-stage.txt"
+printf '%s\n' 'CC809_V2_CANONICAL_STAGE=SOURCE_VAULT'
 python scripts/mmibkr_source_vault_consumer_v1.py \
   --authority-base "$FLEET_AUTHORITY_BASE" \
   --run-id "$GITHUB_RUN_ID" \
@@ -18,9 +20,13 @@ python scripts/mmibkr_source_vault_consumer_v1.py \
   --destination "$RUNNER_TEMP/mmibkr-source/extracted" \
   --archive-output "$RUNNER_TEMP/mmibkr-source/mm-ibkr-source.tar.gz" \
   --output "$RUNNER_TEMP/mmibkr-source/materialization-host.json"
+printf '%s\n' 'SOURCE_RECEIPT' > "$RUNNER_TEMP/canonical-stage.txt"
+printf '%s\n' 'CC809_V2_CANONICAL_STAGE=SOURCE_RECEIPT'
 python scripts/mmibkr_attested_source_to_canonical_receipt_v1.py \
   --input "$RUNNER_TEMP/mmibkr-source/materialization-host.json" \
   --output "$RUNNER_TEMP/mmibkr-source/canonical-source-receipt.json"
+printf '%s\n' 'SOURCE_ROOT' > "$RUNNER_TEMP/canonical-stage.txt"
+printf '%s\n' 'CC809_V2_CANONICAL_STAGE=SOURCE_ROOT'
 python - <<'PY'
 import json,os
 from pathlib import Path
@@ -42,6 +48,8 @@ export MMIBKR_CANONICAL_SOURCE_ROOT=$(cat "$RUNNER_TEMP/source-root.txt")
 # is unchanged (source commit, supplement archive, final digest/bytes/rows).
 unset GITHUB_TOKEN GH_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
 mkdir -p "$RUNNER_TEMP/input-root" "$RUNNER_TEMP/mnq-corpus-work"
+printf '%s\n' 'CORPUS' > "$RUNNER_TEMP/canonical-stage.txt"
+printf '%s\n' 'CC809_V2_CANONICAL_STAGE=CORPUS'
 python - <<'PYCODE'
 import os
 from pathlib import Path
@@ -58,6 +66,8 @@ mkdir -p "$RUNNER_TEMP/receipts"
 # Do not expose the public exchange token or OIDC credential to workload subprocesses.
 unset GITHUB_TOKEN GH_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
 # Original runner owns workload dispatch and execution.
+printf '%s\n' 'CANONICAL_SESSION' > "$RUNNER_TEMP/canonical-stage.txt"
+printf '%s\n' 'CC809_V2_CANONICAL_STAGE=CANONICAL_SESSION'
 python scripts/mmibkr_canonical_session_runner_v1.py \
   --session "$RUNNER_TEMP/canonical-session.json" \
   --source-root "$MMIBKR_CANONICAL_SOURCE_ROOT" \

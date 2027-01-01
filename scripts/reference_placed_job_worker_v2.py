@@ -50,10 +50,17 @@ def execute_canonical(body, work):
     with (work/"execution.log").open("wb") as log:
         result=subprocess.run(["bash",str(ROOT/"scripts/mmibkr_canonical_session_v2.sh")],
             cwd=ROOT,env=env,stdout=log,stderr=log,check=False)
-    protocol.need(result.returncode==0,"V2_EXECUTOR_FAILED")
-    terminal=json.loads((work/"session-terminal.json").read_text())
-    protocol.need(terminal.get("schema")==inv["expected_receipt_schema"]
-        and terminal.get("status")=="completed","V2_EXECUTOR_NOT_COMPLETED")
+    if result.returncode!=0:
+        from scripts.reference_private_canonical_failure_v1 import classify_private_log
+        raise classify_private_log(work/"execution.log")
+    try:
+        terminal=json.loads((work/"session-terminal.json").read_text())
+    except (OSError,ValueError):
+        from scripts.reference_private_canonical_failure_v1 import CanonicalFailure
+        raise CanonicalFailure("CANONICAL_SESSION","CANONICAL_TERMINAL_INVALID") from None
+    if terminal.get("schema")!=inv["expected_receipt_schema"] or terminal.get("status")!="completed":
+        from scripts.reference_private_canonical_failure_v1 import session_failure
+        raise session_failure(terminal)
     # Include full owning receipts and generated artifacts, not public summaries.
     files=[]
     size=0
@@ -63,7 +70,9 @@ def execute_canonical(body, work):
         if not path.is_file() or path.relative_to(receipts).parts[0]=="session-inputs":
             continue
         size+=path.stat().st_size
-        protocol.need(size<=160000,"V2_RESULT_REQUIRES_CHUNKED_RETURN")
+        if size>160000:
+            from scripts.reference_private_canonical_failure_v1 import CanonicalFailure
+            raise CanonicalFailure("CANONICAL_SESSION","CANONICAL_RESULT_SIZE")
         raw=path.read_bytes()
         files.append({"path":path.relative_to(receipts).as_posix(),
                      "sha256":hashlib.sha256(raw).hexdigest(),
@@ -115,10 +124,16 @@ def main():
         complete_media_job(body,work,publish_private_terminal=lambda envelope:put_once(base+"/result.json",envelope))
         return
     try:
-        terminal=execute_canonical(body,work)
-        # Enforce existing smaller A1 bucket for direct Contents transport.
-        protocol.need(len(protocol.canonical(protocol.terminal_for(body,terminal)))<=262144-8,
-                      "V2_RESULT_REQUIRES_CHUNKED_RETURN")
+        from scripts.reference_private_canonical_failure_v1 import (is_autotuner,
+            CanonicalFailure,failure_terminal)
+        try:
+            terminal=execute_canonical(body,work)
+            # Preserve the original direct result size limit.
+            if len(protocol.canonical(protocol.terminal_for(body,terminal)))>262144-8:
+                raise CanonicalFailure("CANONICAL_SESSION","CANONICAL_RESULT_SIZE")
+        except Exception as exc:
+            if not is_autotuner(body):raise
+            terminal=failure_terminal(body,exc)
     finally:
         shutil.rmtree(work)
     envelope=protocol.seal_terminal(body,terminal)
