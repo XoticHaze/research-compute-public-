@@ -122,3 +122,42 @@ def execute(body, work, *, worker_private_b64, get, python_bin, model, cipher_di
     return {"schema":TERMINAL,"job_sha256":body["invocation"]["job_sha256"],
             "plan_id":s["plan_id"],"plan_sha256":s["plan_sha256"],"state":"transcribed",
             "receipt_sha256":sha(rpath),"transcript_sha256":sha(tpath),**bulk}
+
+
+def complete_cpu_job(body,work,*,worker_private_b64,publish_private_terminal):
+    """Existing workflow's ciphertext-only artifact/terminal completion path."""
+    from .reference_private_a1_input_v1 import run_relay_reader
+    root=Path(os.environ["RUNNER_TEMP"])
+    cipher=root/"cc-v2-bulk-ciphertext"
+    s=session_for(body)
+    failed=False
+    category="MEDIA_CPU_RUNTIME_OR_INPUT_FAILED"
+    try:
+        try:
+            model=os.environ.get("REFERENCE_MEDIA_MODEL_DIR","")
+            python=os.environ.get("REFERENCE_MEDIA_PYTHON","")
+            if not model or not Path(model).is_dir() or not python or not Path(python).is_file():
+                category="MEDIA_CPU_MODEL_RUNTIME_UNAVAILABLE"
+                raise RuntimeError(category)
+            terminal=execute(body,work,worker_private_b64=worker_private_b64,
+                get=run_relay_reader(body["binding"]["run_id"]),python_bin=python,
+                model=model,cipher_directory=cipher)
+            need(len(protocol.canonical(protocol.terminal_for(body,terminal)))<=262144-8,"V2_CPU_TERMINAL_SIZE")
+        except Exception:
+            failed=True
+            terminal={"schema":TERMINAL,"job_sha256":body["invocation"]["job_sha256"],
+                "plan_id":s["plan_id"],"plan_sha256":s["plan_sha256"],"state":"failed",
+                "failure_category":category}
+            if cipher.exists():shutil.rmtree(cipher)
+    finally:
+        shutil.rmtree(work)
+    envelope=protocol.seal_terminal(body,terminal)
+    if failed:
+        publish_private_terminal(envelope)
+        print("REFERENCE_V2_PRIVATE_RESULT_PUBLISHED=1")
+        return
+    with (root/"cc-v2-bulk-pending-terminal.json").open("xb") as f:
+        f.write(protocol.canonical(envelope))
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a",encoding="utf-8") as f:
+        f.write("bulk_artifact_ready=true\n")
+    print("REFERENCE_V2_BULK_CIPHERTEXT_READY=1")
