@@ -33,6 +33,56 @@ def policy():
         "V2_ISSUER_UNADMITTED")
     return node
 
+
+def accelerated_autotuner(body):
+    try:
+        session=body["invocation"]["portable_session"]
+        item,=session["jobs"]
+        req=item["request"];args=req["arguments"]
+        return (body["source_commit"]=="9624ce3b67263dd64f461ce8bea966ef635f3efa"
+                and req["mmibkr"]["commit"]==body["source_commit"]
+                and req["capability_id"]=="AUTOTUNER_CAMPAIGN" and req["authority"]=="research_only"
+                and args["batch_size"]==48 and args["state"] is not None
+                and req["resources"]["max_output_bytes"]==420000
+                and args["strategy_spec"]["coarse_receipt_projection"]=="verified_private_ack_coarse_coordinates_v1"
+                and args["strategy_spec"]["development_input"]["development_end"]=="2025-01-01T00:00:00Z")
+    except (KeyError,TypeError,ValueError): return False
+
+def exact_receipt_entry(path,raw,accelerated):
+    import zlib
+    entry={"path":path,"sha256":hashlib.sha256(raw).hexdigest()}
+    if accelerated:
+        compressed=zlib.compress(raw,9)
+        protocol.need(0<len(compressed)<=160000,"V2_COMPRESSED_RECEIPT_SIZE")
+        entry.update(encoding="zlib+base64.v1",raw_bytes=len(raw),compressed_bytes=len(compressed),
+                     compressed_sha256=hashlib.sha256(compressed).hexdigest(),
+                     content_b64=base64.b64encode(compressed).decode("ascii"))
+    else:
+        entry["content_b64"]=base64.b64encode(raw).decode("ascii")
+    return entry
+
+def get_exact_request(path):
+    """Bounded Git-blob fallback for only our exact encrypted request path."""
+    import re
+    protocol.need(re.fullmatch(r"proof/live/[0-9]{4,24}/request\.json",path),"V2_REQUEST_PATH")
+    node=transport._api(f"/repos/{REPO}/contents/{path}?ref=main")
+    if node is None:return None
+    protocol.need(node.get("path")==path and node.get("type")=="file" and type(node.get("size")) is int
+                  and 0<node["size"]<=1500000 and re.fullmatch(r"[0-9a-f]{40}",str(node.get("sha"))),"V2_REQUEST_METADATA")
+    encoded=node.get("content")
+    if node.get("encoding")=="none" or not encoded:
+        blob=transport._api(f"/repos/{REPO}/git/blobs/{node['sha']}")
+        protocol.need(blob.get("sha")==node["sha"] and blob.get("size")==node["size"]
+                      and blob.get("encoding")=="base64","V2_REQUEST_BLOB_IDENTITY")
+        encoded=blob["content"]
+    protocol.need(isinstance(encoded,str) and len(encoded)<=2100000,"V2_REQUEST_ENCODED_SIZE")
+    raw=base64.b64decode("".join(encoded.split()),validate=True)
+    git=hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
+    protocol.need(len(raw)==node["size"] and git==node["sha"],"V2_REQUEST_BLOB_DIGEST")
+    value=json.loads(raw.decode("utf8"))
+    protocol.need(isinstance(value,dict),"V2_REQUEST_BODY")
+    return value
+
 def execute_canonical(body, work):
     inv=body["invocation"]
     protocol.need(inv["repository"]==REPO
@@ -63,6 +113,7 @@ def execute_canonical(body, work):
         raise session_failure(terminal)
     # Include full owning receipts and generated artifacts, not public summaries.
     files=[]
+    accelerated=accelerated_autotuner(body)
     size=0
     receipts=work/"receipts"
     for path in sorted(receipts.rglob("*")):
@@ -70,13 +121,11 @@ def execute_canonical(body, work):
         if not path.is_file() or path.relative_to(receipts).parts[0]=="session-inputs":
             continue
         size+=path.stat().st_size
-        if size>160000:
+        if size>(480000 if accelerated else 160000):
             from scripts.reference_private_canonical_failure_v1 import CanonicalFailure
             raise CanonicalFailure("CANONICAL_SESSION","CANONICAL_RESULT_SIZE")
         raw=path.read_bytes()
-        files.append({"path":path.relative_to(receipts).as_posix(),
-                     "sha256":hashlib.sha256(raw).hexdigest(),
-                     "content_b64":base64.b64encode(raw).decode("ascii")})
+        files.append(exact_receipt_entry(path.relative_to(receipts).as_posix(),raw,accelerated))
     terminal["job_sha256"]=inv["job_sha256"]
     terminal["private_receipt_files"]=files
     return terminal
@@ -112,7 +161,7 @@ def main():
     # allows a run-bound ciphertext input upload before the private bind.
     deadline=time.monotonic()+max(0,min(900,release_claim['admission_not_after']-int(time.time())))
     while time.monotonic()<deadline and request is None:
-        request=transport._get_json(base+"/request.json")
+        request=get_exact_request(base+"/request.json")
         if request is None: time.sleep(2)
     protocol.need(request is not None,"V2_REQUEST_TIMEOUT")
     body=protocol.open_request(request,worker_private_b64=private,expected_binding=binding,

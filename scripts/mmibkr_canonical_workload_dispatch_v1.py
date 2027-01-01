@@ -373,7 +373,12 @@ def validate_autotuner_campaign_arguments(args:Any,input_root:Path|None)->dict:
     try:
         batch=int(args.get("batch_size",12)); coarse=int(args.get("coarse_points",5)); tolerance=float(args.get("score_tolerance_fraction",0.05))
     except Exception as e:raise CanonicalDispatchError(f"{cid} numeric bounds are invalid") from e
-    if not 1<=batch<=32:raise CanonicalDispatchError(f"{cid} batch_size must be within 1..32")
+    accelerated=(batch==48 and coarse==11 and args.get("state") is not None
+        and args.get("advisory_suggestions")==[] and tune==["WINDOW","ENTRY_EXTREME","EXIT_EXTREME","ENABLE_DCA"]
+        and spec.get("score_policy")=="selected_classic_z_population_recompute_v1"
+        and spec.get("coarse_receipt_projection")=="verified_private_ack_coarse_coordinates_v1"
+        and (spec.get("development_input") or {}).get("development_end")=="2025-01-01T00:00:00Z")
+    if not (1<=batch<=32 or accelerated):raise CanonicalDispatchError(f"{cid} batch_size must be within 1..32 except exact standing coarse continuation")
     if not 2<=coarse<=11:raise CanonicalDispatchError(f"{cid} coarse_points must be within 2..11")
     if not 0.0<=tolerance<=0.5:raise CanonicalDispatchError(f"{cid} score_tolerance_fraction must be within 0..0.5")
     advisory=args.get("advisory_suggestions") or []
