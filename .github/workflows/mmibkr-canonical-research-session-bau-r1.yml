@@ -6,7 +6,7 @@ on:
     branches:
       - main
     paths:
-      - 'rendezvous/fire/mmibkr-canonical-research-session-bau-r1.json'
+      - rendezvous/fire/mmibkr-canonical-research-session-bau-r1.json
 
 permissions:
   actions: write
