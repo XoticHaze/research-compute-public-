@@ -28,7 +28,7 @@ REPO = "XoticHaze/research-compute-public-"
 ENTRY = "compute_workload.py"
 NAMES = ("source.zip","plan.json","source.mp4","authorization.json")
 FILES = {"clipper.py","clip_kit.py","media_cache.py","native_plan.py","selection_render.py",
-         "review.py","voice_cache.py","compute_workload.py"}
+         "review.py","voice_cache.py","compute_workload.py","r19_model.py"}
 FIELDS = {"schema","source_commit","plan_id","plan_sha256","source_sha256","grant_sha256",
           "model_identity_sha256","inputs"}
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{2,39}")
@@ -124,6 +124,32 @@ def execute(body, work, *, worker_private_b64, get, python_bin, model, cipher_di
             "receipt_sha256":sha(rpath),"transcript_sha256":sha(tpath),**bulk}
 
 
+def prepare_runtime(work,session):
+    """Provision the pinned public CPU model without exposing private media or CI credentials."""
+    from . import r19_model
+    import sys
+    if session["model_identity_sha256"]!=r19_model.expected_identity()[1]:
+        raise ValueError("V2_CPU_MODEL_NOT_PREPROVISIONED")
+    root=Path(work)/"runtime";root.mkdir(mode=0o700)
+    python=Path(os.environ.get("REFERENCE_MEDIA_PYTHON") or sys.executable)
+    if not python.is_absolute():
+        python=Path(shutil.which(str(python)) or "")
+    need(python.is_file(),"V2_CPU_PYTHON")
+    env={k:v for k,v in os.environ.items() if k in {"PATH","HOME","LANG","LC_ALL","LD_LIBRARY_PATH","TMPDIR","SYSTEMROOT"}}
+    env.update(PIP_CONFIG_FILE=os.devnull,PIP_DISABLE_PIP_VERSION_CHECK="1",PIP_NO_INPUT="1",
+               HF_HUB_DISABLE_IMPLICIT_TOKEN="1",HF_HUB_DISABLE_TELEMETRY="1",HF_HOME=str(root/"hf"))
+    with (root/"bootstrap.log").open("xb") as log:
+        subprocess.run([str(python),"-m","venv",str(root/"venv")],env=env,stdout=log,stderr=log,check=True,timeout=120)
+        venv=root/"venv"/"bin"/"python"
+        subprocess.run([str(venv),"-m","pip","install","--index-url","https://pypi.org/simple",
+                        "--no-input","--only-binary=:all:","faster-whisper=="+r19_model.VERSION],
+                       env=env,stdout=log,stderr=log,check=True,timeout=600)
+        model=root/"model"
+        subprocess.run([str(venv),str(Path(r19_model.__file__).absolute()),"--provision",str(model)],
+                       env=env,stdout=log,stderr=log,check=True,timeout=900)
+    return str(venv),str(model)
+
+
 def complete_cpu_job(body,work,*,worker_private_b64,publish_private_terminal):
     """Existing workflow's ciphertext-only artifact/terminal completion path."""
     from .reference_private_a1_input_v1 import run_relay_reader
@@ -138,7 +164,8 @@ def complete_cpu_job(body,work,*,worker_private_b64,publish_private_terminal):
             python=os.environ.get("REFERENCE_MEDIA_PYTHON","")
             if not model or not Path(model).is_dir() or not python or not Path(python).is_file():
                 category="MEDIA_CPU_MODEL_RUNTIME_UNAVAILABLE"
-                raise RuntimeError(category)
+                python,model=prepare_runtime(work,s)
+            category="MEDIA_CPU_RUNTIME_OR_INPUT_FAILED"
             terminal=execute(body,work,worker_private_b64=worker_private_b64,
                 get=run_relay_reader(body["binding"]["run_id"]),python_bin=python,
                 model=model,cipher_directory=cipher)
@@ -161,3 +188,4 @@ def complete_cpu_job(body,work,*,worker_private_b64,publish_private_terminal):
     with Path(os.environ["GITHUB_OUTPUT"]).open("a",encoding="utf-8") as f:
         f.write("bulk_artifact_ready=true\n")
     print("REFERENCE_V2_BULK_CIPHERTEXT_READY=1")
+
