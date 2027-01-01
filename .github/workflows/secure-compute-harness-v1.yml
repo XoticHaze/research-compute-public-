@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: XoticHaze/research-compute-public-
-          ref: 267de7fb332fe57bdef88f2a537fecbcdc9ebda1
+          ref: dc98e7d104fab8169696049ad50317a56a8625f2
           path: reference-harness-source
           persist-credentials: false
       - name: Prepare fixed secondary portable runtime
