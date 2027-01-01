@@ -11,14 +11,14 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 REPO="XoticHaze/research-compute-public-"; ACCOUNT="ce43cd7b917d98a4bb4866d30eed99c0"
 WORKER="fleet-authority"; ROOT="https://api.cloudflare.com/client/v4/accounts/"+ACCOUNT
 LEGACY="/workers/scripts/"+WORKER; MODERN="/workers/workers/"+WORKER
-CANDIDATE="3b6bc32a9f5619c338e2d075ef292fe7ab58946b"
-POLICY="8674fda38293f8ab33446701d252af35ba57c604"
-BASE="d903e1e70744ccd9611f55a581e017593227a2f4"
+CANDIDATE="5ff63f9a2da27fcbde274516b162eb5b0b9b0aa1"
+POLICY="6c79dfd3e09bc0dd5fe7650873c8c5afc283cfea"
+BASE="3b6bc32a9f5619c338e2d075ef292fe7ab58946b"
 FIRE="rendezvous/fire/fleet-authority-deploy-r2"
 WORKFLOW=".github/workflows/fleet-authority-deploy-r2.yml"
 HELPER="scripts/fleet_authority_direct_v4_policy_review_v1.py"
 MODULES={"index.js":"bfe9b6a24da2f4119e43960bd44c37d9fcf0d495",
-  "source_exchange.js":"b68ac02934091a8e9dad9a00333921ef8be798d4",
+  "source_exchange.js":"8674fda38293f8ab33446701d252af35ba57c604",
   "pi_opaque_ghcr.js":"05b0f837df2afb1f5df86cec873f7497c1eb9e1c",
   "private_web_source_seal.js":"f0aaec37c9f9dfe9cb41e29da5929ba7381b95e9"}
 CONFIG_BLOB="4deec174335b15a302442cbe2e50a5829efe6894"
@@ -27,15 +27,16 @@ SCHEMA="fleet_authority.deploy.r2.reviewed_v4_source_policy.v1"
 READBACK_SCHEMA="fleet_authority.deploy.r2.reviewed_v4_source_policy_readback.v1"
 READBACK_OPERATION="readback_exact_fleet_v4_source_policy"
 OPERATION="stage_and_conditionally_promote_exact_fleet_v4_source_policy"
-CONFIRM="APPROVE_EXACT_FLEET_V4_POLICY_8674FDA3"
-READBACK_RUN=52330242763
-PRIOR_READBACK_RUN=52328140661
-EXPECTED_ACTIVE_VERSION="4ba7319e091437077bd6b933ae27ec77a6f2135e7773d846534eee7a099d8fcb"
-EXPECTED_ACTIVE_DEPLOYMENT="c1b9235a4c7ef3d0b067fdaf4e96efcacc780d9ba2358fac9961c233faf7cd02"
-EXPECTED_PRIOR_LATEST="bac4abcf126ef27136bb291b3efbe40a1502fa35980123e352969766afd4f41a"
-EXPECTED_OBSERVED_LATEST="94c0f70e8a8878bf7fc49eb637458d41e48caa79349e7680ba7ccfeb7d054d27"
+CONFIRM="APPROVE_EXACT_FLEET_AUTOTUNER_TUPLE_6C79DFD3"
+READBACK_RUN=52339579165
+PRIOR_READBACK_RUN=52330242763
+EXPECTED_ACTIVE_VERSION="88f9ceb88e33ead7c502cdcdc370d9387a958eb77cbe15b82823bd290d4e324d"
+EXPECTED_ACTIVE_DEPLOYMENT="21433dcaac03b26bbfb40cc5b39cceb0c85965507c0c1600cf55079a54c5cf98"
+EXPECTED_PRIOR_LATEST="3df57f74ef3d2cc67186e932f6e446da85f2c460991e78e6276f638847838ed9"
+EXPECTED_OBSERVED_LATEST="4ba7319e091437077bd6b933ae27ec77a6f2135e7773d846534eee7a099d8fcb"
 EXPECTED_BINDINGS="e33ed33b379043619e93f55c2b5a4fbf7081101767f4dca9ac66d538a4693b7f"
 EXPECTED_NAMESPACE="cb71c182db40cae6a3461efb46454a89c67493469aa464996e06a19176711239"
+PRESERVED_PREDECESSOR_HASHES=frozenset(["3df57f74ef3d2cc67186e932f6e446da85f2c460991e78e6276f638847838ed9","4ba7319e091437077bd6b933ae27ec77a6f2135e7773d846534eee7a099d8fcb","94c0f70e8a8878bf7fc49eb637458d41e48caa79349e7680ba7ccfeb7d054d27","bac4abcf126ef27136bb291b3efbe40a1502fa35980123e352969766afd4f41a"])
 DIRECT_READBACK_PINS={"readback_run_id":READBACK_RUN,"prior_readback_run_id":PRIOR_READBACK_RUN,"active_version_sha256":EXPECTED_ACTIVE_VERSION,
     "active_deployment_sha256":EXPECTED_ACTIVE_DEPLOYMENT,"prior_latest_version_sha256":EXPECTED_PRIOR_LATEST,"observed_latest_version_sha256":EXPECTED_OBSERVED_LATEST,
     "binding_shape_sha256":EXPECTED_BINDINGS,"namespace_sha256":EXPECTED_NAMESPACE}
@@ -172,9 +173,9 @@ def exact_review_predecessor(a,latest,entries):
     # move with that latest pointer. Preserve both reviewed prior versions
     # and the actual current staged version in the same one-shot operation.
     require(digest(a[0])==EXPECTED_ACTIVE_DEPLOYMENT and digest(a[1])==EXPECTED_ACTIVE_VERSION and
-        uid(latest) and latest!=a[1] and a[1] in entries and latest in entries,
+        uid(latest) and a[1] in entries and latest in entries,
         "FLEET_EXACT_ACTIVE_OR_CURRENT_LATEST_DRIFT_HELD")
-    reviewed_hashes={EXPECTED_PRIOR_LATEST,EXPECTED_OBSERVED_LATEST}
+    reviewed_hashes=PRESERVED_PREDECESSOR_HASHES
     reviewed_ids={vid for vid in entries if digest(vid) in reviewed_hashes}
     require(len(reviewed_ids)==len(reviewed_hashes) and a[1] not in reviewed_ids,
         "FLEET_REVIEWED_PRIOR_OFFTRAFFIC_NOT_DEPLOYABLE_HELD")
@@ -292,7 +293,7 @@ def main():
         cfg=config(latest);runtime=legacy["resources"].get("script_runtime");require(type(runtime) is dict,"FLEET_RUNTIME_READBACK_HELD")
         base=Path(os.environ["RUNNER_TEMP"])/"fleet-v4-policy-review/base";candidate=base.parent/"candidate"
         name,modules=exact_candidate_modules(module_bytes(latest),base,candidate)
-        health();r.update(status="EXACT_ACTIVE_PREDECESSOR_VERIFIED",predecessor_deployment_sha256=digest(a[0]),predecessor_version_sha256=digest(a[1]),namespace_sha256=digest(shape[1]),binding_shape_sha256=digest(shape[0]),module_identity_verified=True,prior_offtraffic_version_sha256=digest(prior_latest),prior_offtraffic_identity_verified=True,
+        health();r.update(status="EXACT_ACTIVE_PREDECESSOR_VERIFIED",predecessor_deployment_sha256=digest(a[0]),predecessor_version_sha256=digest(a[1]),namespace_sha256=digest(shape[1]),binding_shape_sha256=digest(shape[0]),module_identity_verified=True,prior_offtraffic_version_sha256=digest(prior_latest),prior_offtraffic_identity_verified=(prior_latest!=a[1]),
             preserved_version_sha256s=sorted(digest(v) for v in preserved),readback_run_id=READBACK_RUN,prior_readback_run_id=PRIOR_READBACK_RUN)
         observed_active=active(token);observed_latest=api("GET",MODERN+"/versions/latest",token).get("id");observed_entries=catalog_entries(token)
         require(observed_active==a and observed_latest==prior_latest,"FLEET_PRECREATE_DRIFT_HELD")
@@ -305,7 +306,7 @@ def main():
         v=api("GET",MODERN+"/versions/"+vid+"?include=modules",token);lv=api("GET",LEGACY+"/versions/"+vid,token)
         require(v.get("id")==lv.get("id")==vid and binding_identity(v.get("bindings"))==shape and binding_identity(lv["resources"].get("bindings"))==shape and config(v)==cfg and lv["resources"].get("script_runtime")==runtime and module_bytes(v)==modules and v.get("urls") in (None,[]),"FLEET_CANDIDATE_EXACT_READBACK_HELD")
         require(({vid}|preserved)<=catalog(token) and active(token)==a and api("GET",MODERN+"/versions/latest",token).get("id")==vid,"FLEET_PREPROMOTION_DRIFT_HELD")
-        proof();r.update(status="STAGED_EXACT_ROLLBACK_RETAINED",candidate_metadata_verified=True,predecessor_rollback_retained=True,prior_offtraffic_version_preserved=True,all_reviewed_staged_versions_preserved=True)
+        proof();r.update(status="STAGED_EXACT_ROLLBACK_RETAINED",candidate_metadata_verified=True,predecessor_rollback_retained=True,prior_offtraffic_version_preserved=(prior_latest!=a[1]),all_reviewed_staged_versions_preserved=True)
         r["production_deployment_attempted"]=True
         result=api("POST",LEGACY+"/deployments",token,{"strategy":"percentage","versions":[{"version_id":vid,"percentage":100}]},status=(200,201))
         did=result.get("id");require(uid(did) and active(token)==(did,vid),"FLEET_PROMOTION_READBACK_HELD")

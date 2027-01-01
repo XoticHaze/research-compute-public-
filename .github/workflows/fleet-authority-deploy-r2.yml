@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: Existing legacy deploy or exact reviewed scoped V4 Fleet policy
+        description: Existing legacy deploy or exact reviewed scoped Fleet source tuple
         type: choice
         options: [legacy, scoped_v4_policy_review]
         default: legacy
@@ -291,7 +291,7 @@ jobs:
         run: python scripts/fleet_authority_direct_v4_policy_review_v1.py --admit
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: d903e1e70744ccd9611f55a581e017593227a2f4
+          ref: 3b6bc32a9f5619c338e2d075ef292fe7ab58946b
           path: fleet-review-base
           sparse-checkout: |
             wrangler.jsonc
@@ -301,7 +301,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - name: Verify immutable base and exact reviewed public policy blob
+      - name: Verify immutable incumbent and exact reviewed AutoTuner source tuple
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/fleet_authority_direct_v4_policy_review_v1.py --prepare
