@@ -100,7 +100,7 @@ def main():
     ticket=transport._broker_release(bootstrap["intent"],key_id)
     protocol.need("sha256:"+hashlib.sha256(base64.b64decode(BROKER_PUBLIC)).hexdigest()==BROKER_ID,
                   "V2_BROKER_PIN")
-    verify_ticket(ticket,signer_public_b64=BROKER_PUBLIC,
+    release_claim=verify_ticket(ticket,signer_public_b64=BROKER_PUBLIC,
         expected=ExpectedRelease(intent["grant_id"],run_id,"1",intent["harness_sha"],key_id))
     binding={"run_id":run_id,"run_attempt":1,"grant_id":intent["grant_id"],
              "harness_sha":intent["harness_sha"],"worker_key_id":key_id}
@@ -108,7 +108,9 @@ def main():
     put_once(base+"/offer.json",{"schema":"reference-live-offer-v1","run_id":run_id,
         "worker_public_b64":public,"worker_key_id":key_id,"ticket":ticket})
     request=None
-    deadline=time.monotonic()+480
+    # Existing ticket lifetime, not a shorter arbitrary mailbox wait. This
+    # allows a run-bound ciphertext input upload before the private bind.
+    deadline=time.monotonic()+max(0,min(900,release_claim['admission_not_after']-int(time.time())))
     while time.monotonic()<deadline and request is None:
         request=transport._get_json(base+"/request.json")
         if request is None: time.sleep(2)
@@ -119,6 +121,12 @@ def main():
     work=Path(tempfile.mkdtemp(prefix="cc-v2-",dir=os.environ["RUNNER_TEMP"]))
     # Independently signed fixed media ABI only. Direct MM block below is
     # untouched, including its original cleanup, size cap and terminal route.
+    if body["invocation"]["portable_session"].get("schema")=="incomeengine.private_native_transcription_session.v1":
+        from scripts.reference_private_media_cpu_executor_v1 import complete_cpu_job
+        complete_cpu_job(body,work,python_bin=os.environ.get("REFERENCE_MEDIA_PYTHON",""),
+            worker_private_b64=private,expected_head=os.environ["GITHUB_SHA"],
+            publish_private_terminal=lambda envelope:put_once(base+"/result.json",envelope))
+        return
     if body["invocation"]["portable_session"].get("schema")=="incomeengine.private_native_acquisition_session.v1":
         from scripts.reference_private_worker_completion_v2 import complete_media_job
         complete_media_job(body,work,publish_private_terminal=lambda envelope:put_once(base+"/result.json",envelope))
