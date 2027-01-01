@@ -93,34 +93,106 @@ def validate_session(body):
 DRIVER=r'''
 import hashlib,json,os,sys
 from pathlib import Path
-pkg,input_dir,root,model_dir,descriptor_path=map(Path,sys.argv[1:])
-sys.path.insert(0,str(pkg))
-from compute_workload import model_identity,prepare,run,write_json
-from huggingface_hub import snapshot_download
-expected=json.loads(descriptor_path.read_bytes())
-m=expected["model_artifact"]
-snapshot_download(repo_id=m["repository"],revision=m["revision"],local_dir=str(model_dir),
-                  allow_patterns=m["files"],token=False,max_workers=2)
-for name in m["files"]:
-    p=model_dir/name
-    if p.is_symlink() or not p.is_file() or p.stat().st_size<=0:raise RuntimeError("model file")
-with (model_dir/"model.bin").open("rb") as f:
-    if hashlib.file_digest(f,"sha256").hexdigest()!=m["model_bin_sha256"]:raise RuntimeError("model bin pin")
-identity,pin=model_identity(model_dir)
-if set(identity["files"])!=set(m["files"]) or identity["files"]["model.bin"]!=m["model_bin_sha256"]:
-    raise RuntimeError("model member identity")
-for k in ("faster_whisper_version","device","compute","beam_size","vad","word_timestamps"):
-    if identity[k]!=m[k]:raise RuntimeError("model profile")
-# The independently signed CPU descriptor authorizes precisely this one
-# derivation using verified source/grant and immutable public model snapshot.
-# R19 still prepares, hashes, records and verifies the actual derived plan.
-root.mkdir()
-p=prepare(root,expected["plan_id"],input_dir/"source.mp4",input_dir/"authorization.json",
-          expected["source_sha256"],expected["grant_sha256"],model_sha=pin)
-write_json(root/"accepted-plans.json",{"schema":"incomeengine.accepted_media_plans.v1",
-           "plans":[{"plan_id":p["plan_id"],"plan_sha256":p["plan_sha256"]}]})
-run(root,p["plan_id"],p["plan_sha256"],model=model_dir)
+pkg,input_dir,root,model_dir,descriptor_path,status_path=map(Path,sys.argv[1:])
+stage="RUNTIME_IMPORT"
+def mark(value):
+    global stage
+    stage=value
+    status_path.write_text(json.dumps({"stage":stage,"code":"RUNNING"}),encoding="ascii")
+mark(stage)
+try:
+    sys.path.insert(0,str(pkg))
+    from compute_workload import model_identity,prepare,run,write_json
+    from huggingface_hub import snapshot_download
+    mark("DESCRIPTOR")
+    expected=json.loads(descriptor_path.read_bytes())
+    m=expected["model_artifact"]
+    mark("MODEL_DOWNLOAD")
+    snapshot_download(repo_id=m["repository"],revision=m["revision"],local_dir=str(model_dir),
+                      allow_patterns=m["files"],token=False,max_workers=2)
+    mark("MODEL_FILES")
+    for name in m["files"]:
+        p=model_dir/name
+        if p.is_symlink() or not p.is_file() or p.stat().st_size<=0:raise RuntimeError("model file")
+    mark("MODEL_DIGEST")
+    with (model_dir/"model.bin").open("rb") as f:
+        if hashlib.file_digest(f,"sha256").hexdigest()!=m["model_bin_sha256"]:raise RuntimeError("model bin pin")
+    mark("MODEL_IDENTITY")
+    identity,pin=model_identity(model_dir)
+    if set(identity["files"])!=set(m["files"]) or identity["files"]["model.bin"]!=m["model_bin_sha256"]:
+        raise RuntimeError("model member identity")
+    for k in ("faster_whisper_version","device","compute","beam_size","vad","word_timestamps"):
+        if identity[k]!=m[k]:raise RuntimeError("model profile")
+    # The independently signed CPU descriptor authorizes precisely this one
+    # derivation using verified source/grant and immutable public model snapshot.
+    # R19 still prepares, hashes, records and verifies the actual derived plan.
+    mark("NATIVE_PREPARE")
+    root.mkdir()
+    p=prepare(root,expected["plan_id"],input_dir/"source.mp4",input_dir/"authorization.json",
+              expected["source_sha256"],expected["grant_sha256"],model_sha=pin)
+    mark("NATIVE_LEDGER")
+    write_json(root/"accepted-plans.json",{"schema":"incomeengine.accepted_media_plans.v1",
+               "plans":[{"plan_id":p["plan_id"],"plan_sha256":p["plan_sha256"]}]})
+    mark("NATIVE_RUN")
+    run(root,p["plan_id"],p["plan_sha256"],model=model_dir)
+except Exception as exc:
+    # Only finite diagnostic data survives; never str(exc), logs or paths.
+    code="UNCLASSIFIED_EXCEPTION"
+    name=type(exc).__name__
+    if stage=="MODEL_DOWNLOAD":
+        http=getattr(getattr(exc,"response",None),"status_code",None)
+        if http in (401,403,404,429):code="MODEL_HTTP_"+str(http)
+        elif isinstance(http,int) and 500<=http<=599:code="MODEL_HTTP_5XX"
+        elif name in {"ConnectTimeout","ReadTimeout","Timeout","TimeoutError","PoolTimeout","WriteTimeout"}:code="MODEL_TIMEOUT"
+        elif name in {"ConnectError","ConnectionError","ProxyError","SSLError","NetworkError","LocalEntryNotFoundError","OfflineModeIsEnabled"}:code="MODEL_NETWORK_OR_CACHE"
+    elif stage=="RUNTIME_IMPORT" and isinstance(exc,ImportError):code="RUNTIME_IMPORT_ERROR"
+    elif stage=="MODEL_FILES" and isinstance(exc,RuntimeError) and str(exc)=="model file":code="MODEL_MEMBER_MISSING"
+    elif stage=="MODEL_DIGEST" and isinstance(exc,RuntimeError) and str(exc)=="model bin pin":code="MODEL_DIGEST_MISMATCH"
+    elif stage=="MODEL_IDENTITY" and isinstance(exc,RuntimeError) and str(exc) in {"model member identity","model profile"}:code="MODEL_IDENTITY_MISMATCH"
+    elif stage=="MODEL_IDENTITY" and isinstance(exc,ValueError) and str(exc) in {"existing model snapshot required","incomplete existing model"}:code="MODEL_IDENTITY_MISMATCH"
+    elif stage in {"NATIVE_PREPARE","NATIVE_RUN"}:
+        exact={"authorization schema":"SOURCE_AUTHORIZATION_SCHEMA",
+               "source authorization required":"SOURCE_AUTHORIZATION_REQUIRED",
+               "video grant required":"SOURCE_VIDEO_REQUIRED",
+               "independently supplied source/grant digest mismatch":"SOURCE_DIGEST_MISMATCH",
+               "invalid video duration":"SOURCE_DURATION_INVALID",
+               "two-hour source bound":"SOURCE_DURATION_BOUND",
+               "audio and exact existing model identity required":"SOURCE_AUDIO_OR_MODEL_IDENTITY_REQUIRED",
+               "speech source bounds":"SOURCE_SPEECH_BOUNDS",
+               "disk reserve":"DISK_RESERVE",
+               "no verified speech segments":"ASR_NO_SPEECH",
+               "invalid transcript timestamps":"ASR_TIMESTAMP_INVALID",
+               "expected bounded transcript list":"ASR_TRANSCRIPT_BOUND",
+               "model pin mismatch":"MODEL_IDENTITY_MISMATCH",
+               "source/model changed":"SOURCE_OR_MODEL_CHANGED",
+               "exact owner admission required":"NATIVE_LEDGER_INVALID"}
+        if isinstance(exc,ValueError):code=exact.get(str(exc),"NATIVE_VALUE_ERROR")
+        elif isinstance(exc,ImportError):code="RUNTIME_IMPORT_ERROR"
+        elif name=="CalledProcessError":code="NATIVE_SUBPROCESS_ERROR"
+        elif isinstance(exc,RuntimeError):code="NATIVE_RUNTIME_ERROR"
+        elif isinstance(exc,StopIteration):code="SOURCE_VIDEO_REQUIRED"
+    if isinstance(exc,OSError) and getattr(exc,"errno",None)==28:code="DISK_RESERVE"
+    try:status_path.write_text(json.dumps({"stage":stage,"code":code}),encoding="ascii")
+    except OSError:pass
+    raise SystemExit(1)
 '''
+
+CPU_STAGES=frozenset({"RUNTIME_IMPORT","DESCRIPTOR","MODEL_DOWNLOAD","MODEL_FILES","MODEL_DIGEST","MODEL_IDENTITY","NATIVE_PREPARE","NATIVE_LEDGER","NATIVE_RUN","CHILD_PROCESS"})
+CPU_CODES=frozenset({"RUNNING","UNCLASSIFIED_EXCEPTION","MODEL_HTTP_401","MODEL_HTTP_403","MODEL_HTTP_404","MODEL_HTTP_429","MODEL_HTTP_5XX","MODEL_TIMEOUT","MODEL_NETWORK_OR_CACHE","RUNTIME_IMPORT_ERROR","MODEL_MEMBER_MISSING","MODEL_DIGEST_MISMATCH","MODEL_IDENTITY_MISMATCH","SOURCE_AUTHORIZATION_SCHEMA","SOURCE_AUTHORIZATION_REQUIRED","SOURCE_VIDEO_REQUIRED","SOURCE_DIGEST_MISMATCH","SOURCE_DURATION_INVALID","SOURCE_DURATION_BOUND","SOURCE_AUDIO_OR_MODEL_IDENTITY_REQUIRED","SOURCE_SPEECH_BOUNDS","DISK_RESERVE","ASR_NO_SPEECH","ASR_TIMESTAMP_INVALID","ASR_TRANSCRIPT_BOUND","SOURCE_OR_MODEL_CHANGED","NATIVE_LEDGER_INVALID","NATIVE_VALUE_ERROR","NATIVE_SUBPROCESS_ERROR","NATIVE_RUNTIME_ERROR","CHILD_NO_STATUS","CHILD_SIGNAL","CHILD_EXIT_NO_EXCEPTION"})
+class CpuFailure(protocol.Held):
+    def __init__(self,stage,code):
+        super().__init__("MEDIA_CPU_TRANSCRIPTION")
+        self.stage=stage;self.code=code
+
+def child_failure(path,returncode):
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size>512:raise ValueError()
+        v=json.loads(path.read_bytes())
+        if type(v) is not dict or set(v)!={"stage","code"} or v["stage"] not in CPU_STAGES or v["code"] not in CPU_CODES:raise ValueError()
+        stage,code=v["stage"],v["code"]
+        if code=="RUNNING":code="CHILD_SIGNAL" if returncode<0 else "CHILD_EXIT_NO_EXCEPTION"
+    except Exception:stage,code="CHILD_PROCESS","CHILD_SIGNAL" if returncode<0 else "CHILD_NO_STATUS"
+    return CpuFailure(stage,code)
 
 def identity_matches(identity,model_pin):
     need(isinstance(identity,dict) and set(identity)=={"files","faster_whisper_version","device","compute","beam_size","vad","word_timestamps"}
@@ -166,11 +238,11 @@ def execute_cpu(body,work,*,python_bin,worker_private_b64,get,cipher_directory):
     need(p.returncode==0,"MEDIA_CPU_DEPENDENCY")
     descriptor=work/"cpu-descriptor.json";descriptor.write_bytes(protocol.canonical(expected))
     root=work/"r19";model=work/"model"
-    log=work/"cpu-execution.log"
+    log=work/"cpu-execution.log";status=work/"cpu-status.json"
     with log.open("xb") as out:
-        p=subprocess.run([str(python_bin),"-I","-B","-c",DRIVER,str(pkg),str(input_dir),str(root),str(model),str(descriptor)],
+        p=subprocess.run([str(python_bin),"-I","-B","-c",DRIVER,str(pkg),str(input_dir),str(root),str(model),str(descriptor),str(status)],
                          cwd=pkg,env=env,stdout=out,stderr=out,check=False)
-    need(p.returncode==0,"MEDIA_CPU_TRANSCRIPTION")
+    if p.returncode!=0:raise child_failure(status,p.returncode)
     folder=root/"outputs"/expected["plan_id"]
     transcript=folder/"transcript.json";receipt=folder/"receipt.json"
     native=json.loads(receipt.read_bytes())
@@ -257,8 +329,10 @@ FAILURES=frozenset({"MEDIA_CPU_EXACT_DESCRIPTOR","MEDIA_CPU_SCOPE","MEDIA_CPU_SO
 def failure_terminal(body,exc):
     category=str(exc) if isinstance(exc,protocol.Held) and str(exc) in FAILURES else "MEDIA_CPU_UNCLASSIFIED"
     inv=body["invocation"];s=inv["portable_session"]
-    return {"schema":RECEIPT,"job_sha256":inv["job_sha256"],"status":"failed",
+    result={"schema":RECEIPT,"job_sha256":inv["job_sha256"],"status":"failed",
             "plan_id":s.get("plan",{}).get("plan_id"),"failure_category":category}
+    if isinstance(exc,CpuFailure):result.update(failure_stage=exc.stage,failure_code=exc.code)
+    return result
 
 def complete_cpu_job(body,work,*,python_bin,worker_private_b64,expected_head,publish_private_terminal):
     """Same incumbent encrypted bulk result publication and plaintext cleanup.
