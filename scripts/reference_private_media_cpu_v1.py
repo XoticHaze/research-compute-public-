@@ -1,0 +1,124 @@
+"""Fixed R19 CPU adapter, downstream of existing authenticated V2 open_request.
+
+Only existing compute_workload.py transcription is invoked. Input MP4,
+authorization, plan and source ZIP are delivered by signed run-bound A1 slots.
+Model snapshot is separately supplied by the runtime and verified by owning
+compute_workload's exact model pin. Existing A1 artifact return is reused.
+No provider acquisition, shell, publish, or model download.
+"""
+from __future__ import annotations
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import zipfile
+from . import reference_private_placed_job_v2 as protocol
+from . import reference_private_a1_input_v1 as ingress
+from . import reference_private_a1_artifact_v1 as artifact
+
+SCHEMA = "incomeengine.private_media_cpu_session.v1"
+TERMINAL = "incomeengine.private_media_cpu_terminal.v1"
+RECEIPT = "incomeengine.transcription_receipt.v1"
+REPO = "XoticHaze/research-compute-public-"
+ENTRY = "compute_workload.py"
+NAMES = ("source.zip","plan.json","source.mp4","authorization.json")
+FILES = {"clipper.py","clip_kit.py","media_cache.py","native_plan.py","selection_render.py",
+         "review.py","voice_cache.py","compute_workload.py"}
+FIELDS = {"schema","source_commit","plan_id","plan_sha256","source_sha256","grant_sha256",
+          "model_identity_sha256","inputs"}
+ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{2,39}")
+
+
+def need(x,code):
+    protocol.need(bool(x),code)
+
+
+def sha(p):
+    with p.open("rb") as f:
+        return hashlib.file_digest(f,"sha256").hexdigest()
+
+
+def session_for(body):
+    inv=body["invocation"]; s=inv["portable_session"]
+    need(inv["repository"]==REPO and inv["entrypoint"]==ENTRY and
+         inv["expected_receipt_schema"]==TERMINAL and set(s)==FIELDS and
+         s["schema"]==SCHEMA and s["source_commit"]==body["source_commit"] and
+         protocol.valid(protocol.HEX40,s["source_commit"]) and ID.fullmatch(s["plan_id"]),
+         "V2_CPU_SESSION")
+    for k in ("plan_sha256","source_sha256","grant_sha256","model_identity_sha256"):
+        need(protocol.valid(protocol.HEX64,s[k]),"V2_CPU_PIN")
+    need(type(s["inputs"]) is list and len(s["inputs"])==4,"V2_CPU_INPUT")
+    for i,row in enumerate(s["inputs"]):
+        need(type(row) is dict and set(row)=={"slot","bytes","sha256"} and type(row["slot"]) is int and
+             row["slot"]==i and type(row["bytes"]) is int and 0<row["bytes"]<=
+             (4*1024**3 if i==2 else (2*1024**2 if i==0 else 65536)) and
+             protocol.valid(protocol.HEX64,row["sha256"]),"V2_CPU_INPUT")
+    need([r["sha256"] for r in s["inputs"][1:]]==[s[k] for k in ("plan_sha256","source_sha256","grant_sha256")],"V2_CPU_INPUT_PIN")
+    return s
+
+
+def unpack(path, target):
+    target.mkdir(mode=0o700)
+    with zipfile.ZipFile(path) as z:
+        infos=z.infolist(); names=[i.filename for i in infos]
+        need(len(names)==len(set(names)) and set(names)==FILES|{"manifest.json"},"V2_CPU_BUNDLE_MEMBERS")
+        for i in infos:
+            need(i.compress_type==zipfile.ZIP_STORED and 0<i.file_size<=path.stat().st_size and
+                 stat.S_IFMT(i.external_attr>>16) in (0,stat.S_IFREG) and not i.flag_bits&1,
+                 "V2_CPU_BUNDLE_MEMBER")
+        m=json.loads(z.read("manifest.json"),object_pairs_hook=protocol._unique)
+        need(m["schema"]=="incomeengine.compute_source_bundle.v1" and m["entrypoint"]==ENTRY and
+             m["contains_private_input"] is False and m["execution_authority"] is False and
+             set(m["files"])==FILES,"V2_CPU_BUNDLE")
+        for name in sorted(FILES):
+            b=z.read(name)
+            need(hashlib.sha256(b).hexdigest()==m["files"][name],"V2_CPU_BUNDLE_HASH")
+            with (target/name).open("xb") as f:f.write(b)
+
+
+def execute(body, work, *, worker_private_b64, get, python_bin, model, cipher_directory):
+    """Return terminal for the incumbent V2 encrypted result publisher.
+    Caller owns worker cleanup, typed private failure terminal and admission.
+    """
+    s=session_for(body); work=Path(work).absolute(); model=Path(model).absolute()
+    need(work.is_dir() and work.resolve()==work and model.is_dir() and model.resolve()==model,"V2_CPU_RUNTIME")
+    need(shutil.disk_usage(work).free>4*1024**3+sum(r["bytes"] for r in s["inputs"]),"V2_CPU_DISK")
+    pd=work/"plans"/s["plan_id"];pd.mkdir(mode=0o700,parents=True)
+    (work/"outputs").mkdir(mode=0o700)
+    for i,name in enumerate(NAMES):
+        with (pd/name).open("xb+") as f:
+            ingress.open_input(body=body,slot=i,worker_private_b64=worker_private_b64,get=get,staging=f)
+    plan=json.loads((pd/"plan.json").read_text(),object_pairs_hook=protocol._unique)
+    need(plan=={"schema":"incomeengine.media_transcription_plan.v1",
+                **{k:s[k] for k in ("source_sha256","grant_sha256","model_identity_sha256")}},"V2_CPU_PLAN")
+    unpack(pd/"source.zip",work/"source")
+    # The exact already-verified V2 signature authorizes this isolated plan only.
+    with (work/"accepted-plans.json").open("x") as f:
+        json.dump({"schema":"incomeengine.accepted_media_plans.v1","plans":[
+            {"plan_id":s["plan_id"],"plan_sha256":s["plan_sha256"]}]},f)
+    env=dict(os.environ,HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1")
+    # Do not pass provider/CI credentials to private inference subprocess.
+    env={k:v for k,v in env.items() if k in {"PATH","HOME","LANG","LC_ALL","LD_LIBRARY_PATH","HF_HUB_OFFLINE","TRANSFORMERS_OFFLINE","TMPDIR","SYSTEMROOT"}}
+    with (work/"execution.log").open("xb") as log:
+        proc=subprocess.run([str(python_bin),str(work/"source"/ENTRY),"run","--root",str(work),
+            "--plan-id",s["plan_id"],"--plan-sha256",s["plan_sha256"],"--model",str(model)],
+            cwd=work/"source",env=env,stdout=log,stderr=log,check=False,timeout=7200)
+    need(proc.returncode==0,"V2_CPU_TRANSCRIPTION_FAILED")
+    out=work/"outputs"/s["plan_id"]
+    rpath=out/"receipt.json";tpath=out/"transcript.json"
+    receipt=json.loads(rpath.read_text(),object_pairs_hook=protocol._unique)
+    need(receipt["schema"]==RECEIPT and all(receipt[k]==s[k] for k in
+         ("plan_id","plan_sha256","source_sha256","grant_sha256","model_identity_sha256")) and
+         receipt["transcript_sha256"]==sha(tpath),"V2_CPU_RECEIPT")
+    with contextlib.ExitStack() as stack:
+        objects=[(i,stack.enter_context(p.open("rb")),p.stat().st_size,sha(p))
+                 for i,p in enumerate((rpath,tpath))]
+        bulk=artifact.stage_artifact(objects,body=body,directory=cipher_directory)
+    return {"schema":TERMINAL,"job_sha256":body["invocation"]["job_sha256"],
+            "plan_id":s["plan_id"],"plan_sha256":s["plan_sha256"],"state":"transcribed",
+            "receipt_sha256":sha(rpath),"transcript_sha256":sha(tpath),**bulk}
