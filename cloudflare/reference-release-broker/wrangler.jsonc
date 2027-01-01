@@ -31,8 +31,8 @@
     }
   },
   "vars": {
-    "ALLOWED_JOB_WORKFLOW_REF": "XoticHaze/research-compute-public-/.github/workflows/secure-compute-harness-v1.yml@4995ad14aa3329bd3343f1bb7f0e1f54bccf121d",
-    "ALLOWED_JOB_WORKFLOW_SHA": "4995ad14aa3329bd3343f1bb7f0e1f54bccf121d",
+    "ALLOWED_JOB_WORKFLOW_REF": "XoticHaze/research-compute-public-/.github/workflows/secure-compute-harness-v1.yml@b4cad996bf9d468a9770535d9005722ea264a4f6",
+    "ALLOWED_JOB_WORKFLOW_SHA": "b4cad996bf9d468a9770535d9005722ea264a4f6",
     "MAX_ADMISSION_SECONDS": "300",
     "MAX_INTENT_SECONDS": "259200",
     "BROKER_SIGNER_MODE": "legacy-jwk-v1"
