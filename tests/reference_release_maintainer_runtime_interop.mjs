@@ -9,8 +9,11 @@ const sha=x=>createHash('sha256').update(x).digest('hex');
 const sourcePath='cloudflare/reference-release-maintainer/src/index.js';
 const source=fs.readFileSync(sourcePath,'utf8');
 assert.ok(source.includes('import { WorkerEntrypoint } from "cloudflare:workers";'));
+const bridgeURL=new URL('../cloudflare/reference-release-maintainer/src/pi-signer-deploy-bridge.mjs',import.meta.url).href;
 const code=source.replace('import { WorkerEntrypoint } from "cloudflare:workers";',
-  'class WorkerEntrypoint {}')+'\nexport { maintainManifest };';
+  'class WorkerEntrypoint {}')
+  .replace('"./pi-signer-deploy-bridge.mjs"',JSON.stringify(bridgeURL))
+  +'\nexport { maintainManifest };';
 const module=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
 const {maintainManifest}=module;
 const brokerSource='cloudflare/reference-release-broker/src/';
@@ -370,7 +373,11 @@ const pveGrantUrl='data:text/javascript;base64,'+
 const authCode=authSource.replace(
   'import { WorkerEntrypoint } from "cloudflare:workers";','class WorkerEntrypoint {}'
 ).replace('from "./pve7-grant.mjs"',
-  'from "'+pveGrantUrl+'"');
+  'from "'+pveGrantUrl+'"')
+  .replace('"./pi-signer-deploy-review.mjs"',JSON.stringify(new URL(
+    '../cloudflare/reference-maintenance-authority/src/pi-signer-deploy-review.mjs',import.meta.url).href))
+  .replace('"./pi-signer-deploy-queue.mjs"',JSON.stringify(new URL(
+    '../cloudflare/reference-maintenance-authority/src/pi-signer-deploy-queue.mjs',import.meta.url).href));
 assert.ok(!authCode.includes('from "./pve7-grant.mjs"'),
   'sibling PVE module must be resolved for in-memory CI loading');
 const authModule=await import('data:text/javascript;base64,'+
